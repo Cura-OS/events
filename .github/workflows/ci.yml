@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   ci:
-    runs-on: [ self-hosted, linux, x64, generic ]
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
       run:
@@ -370,12 +370,8 @@ jobs:
             bun run "$task" || exit "$?"
           done
     env:
-      TURBO_API: ${{ secrets.TURBO_API }}
-      TURBO_TEAM: ${{ secrets.TURBO_TEAM }}
-      TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
-      TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
       CURAOS_PARENT_REVISION: b8bd4ec3d77acbe3c28f8d269e04d67a6d9bb85c
       CURAOS_MEMBER_PATH: backend/packages/events
       CURAOS_MEMBER_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
       CURAOS_SOURCE_SERVICES: ""
-      NPM_CONFIG_REGISTRY: http://100.77.52.131:8081/repository/npm-group/
+      NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
