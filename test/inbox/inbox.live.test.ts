@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { metrics, type ObservableCallback } from '@opentelemetry/api';
 import { sql } from 'drizzle-orm';
 import { Kafka } from 'kafkajs';
 import {
@@ -153,6 +154,50 @@ describe.skipIf(!DATABASE)('the receiving side of the event block on Postgres', 
     const lines = logged.length;
     await sleep(100);
     expect(logged).toHaveLength(lines);
+  });
+
+  test('the gauges of both directions follow the table, and say nothing while it cannot be read', async () => {
+    const gauges = new Map<string, Set<ObservableCallback>>();
+    metrics.setGlobalMeterProvider({
+      getMeter: () => ({
+        createObservableGauge: (name: string) => {
+          const reads = gauges.get(name) ?? new Set();
+          gauges.set(name, reads);
+          return { addCallback: (read: ObservableCallback) => reads.add(read), removeCallback: (read: ObservableCallback) => reads.delete(read) };
+        },
+      }),
+    } as never);
+    const measured = (direction: string): Record<string, number> => {
+      const found: Record<string, number> = {};
+      for (const [name, reads] of gauges) {
+        const observe = (value: number, labels: { direction: string; name: string }) => {
+          if (labels.direction === direction) found[`${name.slice('curaos_event_'.length)} ${labels.name}`] = Math.floor(value);
+        };
+        for (const read of reads) void read({ observe } as never);
+      }
+      return found;
+    };
+    try {
+      const receiver = receiverOn(database, { logger, intervalMs: 20, alarmEveryMs: 30 });
+      const messages = { send: () => Promise.reject(new Error('x')), close: async () => undefined };
+      const sender = new OutboxSender(database.open(database.senderUrl).db, 'svc', catalog, messages, { logger, intervalMs: 20, alarmEveryMs: 30 });
+      expect(measured('in')).toEqual({});
+      receiver.start();
+      sender.start();
+      await until(async () => (measured('in')['last_good_round_timestamp_seconds svc.orders'] ?? 0) > Date.now() / 1_000 - 60);
+      expect(measured('in')).toMatchObject({ 'oldest_waiting_seconds svc.orders': 0, 'holding svc.orders': 0 });
+      await until(async () => measured('out')['holding svc'] === 0);
+      await receiver.take([record({ value: 'no json' })]);
+      await until(async () => measured('in')['holding svc.orders'] === 1);
+      await database.owner.query('ALTER TABLE svc.event_refused RENAME TO away');
+      await until(async () => Object.keys(measured('in')).length === 0);
+      await database.owner.query('ALTER TABLE svc.away RENAME TO event_refused');
+      await until(async () => measured('in')['holding svc.orders'] === 1);
+      await Promise.all([receiver.stop(), sender.stop()]);
+      expect([measured('in'), measured('out')]).toEqual([{}, {}]);
+    } finally {
+      metrics.disable();
+    }
   });
 
   test('many bad messages do not hold up a good one, and a round with a bad one is no good round', async () => {

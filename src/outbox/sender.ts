@@ -65,9 +65,10 @@ export class OutboxSender {
     this.logger = options.logger ?? console;
     this.alarm = new WaitingAlarm(
       `[outbox] ${schema}`,
+      { direction: 'out', name: schema },
       async () => {
-        const { oldestWaitingSeconds, held } = await this.health();
-        return { oldestWaitingSeconds, holding: held };
+        const { held, ...health } = await this.health();
+        return { ...health, holding: held };
       },
       this.logger,
       options,

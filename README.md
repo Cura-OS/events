@@ -190,7 +190,15 @@ const { receiver } = await startEventReceiver({
 
 Messages with the same key keep their order, over all copies of the service. `createInboxTablesSql` and `inboxGrantsSql` give the tables and the rights of the two accounts. Messages that never failed go before those that did, so many bad ones cannot hold up a good one.
 
-**The alarm rings by itself.** Receiver and sender look every minute (`alarmEveryMs`) and log an error with the word `ALARM` when the oldest message waits longer than five minutes (`alarmAfterSeconds`), when a given up one holds its key, or when the table cannot be read. Whoever runs the service has to forward this word to a person. `health()` gives the same figures.
+**The alarm rings by itself.** Receiver and sender look every minute (`alarmEveryMs`) and log an error with the word `ALARM` when the oldest message waits longer than five minutes (`alarmAfterSeconds`), when a given up one holds its key, or when the table cannot be read. `health()` gives the same figures, and so do three gauges with the labels `direction` (`in`, `out`) and `name`:
+
+| Gauge | Rings when |
+|---|---|
+| `curaos_event_oldest_waiting_seconds` | above 300 |
+| `curaos_event_holding` | above 0 |
+| `curaos_event_last_good_round_timestamp_seconds` | only to look at: it stands still while one message waits |
+
+A number that is missing has to ring too: the service is away, or it cannot read its table.
 
 **Clearing.** The block clears neither table; both grow until the operator of the service clears them.
 

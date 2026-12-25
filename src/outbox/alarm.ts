@@ -1,3 +1,4 @@
+import { metrics, type ObservableCallback, type ObservableGauge } from '@opentelemetry/api';
 import type { OutboxLogger } from './sender';
 
 export interface AlarmOptions {
@@ -10,20 +11,26 @@ export interface Waiting {
   readonly oldestWaitingSeconds: number | null;
   /** Given up messages that hold others up until a person decides. */
   readonly holding: number;
+  readonly lastGoodRound: Date | null;
 }
 
 /**
  * Rings when messages wait too long, for whatever reason: a mistake in the code, a database that is away or a
  * round that never ends. It has a timer of its own, so that it still rings when the work itself stands still.
+ * It logs the word ALARM and measures. While the table cannot be read it measures nothing: a number that is
+ * missing has to ring as well.
  */
 export class WaitingAlarm {
   private readonly after: number;
   private readonly every: number;
   private timer: ReturnType<typeof setInterval> | undefined;
   private current: Promise<void> | undefined;
+  private last: Waiting | undefined;
+  private readonly gauges: readonly (readonly [ObservableGauge, ObservableCallback])[];
 
   constructor(
     private readonly name: string,
+    private readonly labels: { readonly direction: 'in' | 'out'; readonly name: string },
     private readonly waiting: () => Promise<Waiting>,
     private readonly logger: OutboxLogger,
     options: AlarmOptions,
@@ -31,32 +38,51 @@ export class WaitingAlarm {
     this.after = options.alarmAfterSeconds ?? 300;
     this.every = options.alarmEveryMs ?? 60_000;
     if (!(this.after > 0 && this.every > 0)) throw new Error('the alarm needs times above zero');
+    const meter = metrics.getMeter('@curaos/events');
+    const gauge = (name: string, description: string, read: (last: Waiting) => number) =>
+      [
+        meter.createObservableGauge(name, { description }),
+        ((result) => {
+          if (this.last) result.observe(read(this.last), this.labels);
+        }) as ObservableCallback,
+      ] as const;
+    this.gauges = [
+      gauge('curaos_event_oldest_waiting_seconds', 'Age of the oldest event that waits, 0 when none does', (last) => last.oldestWaitingSeconds ?? 0),
+      gauge('curaos_event_holding', 'Given up events that hold others up until a person decides', (last) => last.holding),
+      gauge('curaos_event_last_good_round_timestamp_seconds', 'When all that was due worked, 0 when not since the start', (last) => (last.lastGoodRound?.getTime() ?? 0) / 1_000),
+    ];
   }
 
   start(): void {
     if (this.timer) return;
-    this.timer = setInterval(() => {
+    const look = (): void => {
       this.current ??= this.look().finally(() => {
         this.current = undefined;
       });
-    }, this.every);
+    };
+    for (const [gauge, read] of this.gauges) gauge.addCallback(read);
+    this.timer = setInterval(look, this.every);
+    look();
     this.timer.unref?.();
   }
 
   async stop(): Promise<void> {
     clearInterval(this.timer);
     this.timer = undefined;
+    for (const [gauge, read] of this.gauges) gauge.removeCallback(read);
     await this.current;
   }
 
   private async look(): Promise<void> {
     try {
-      const { oldestWaitingSeconds: oldest, holding } = await this.waiting();
+      this.last = await this.waiting();
+      const { oldestWaitingSeconds: oldest, holding } = this.last;
       if (oldest !== null && oldest >= this.after) {
         this.logger.error(`${this.name}: ALARM, the oldest message waits for ${Math.floor(oldest)} seconds`);
       }
       if (holding > 0) this.logger.error(`${this.name}: ALARM, ${holding} given up messages hold their key until somebody decides`);
     } catch (error) {
+      this.last = undefined;
       this.logger.error(`${this.name}: ALARM, nobody can see what waits (${errorName(error)})`);
     }
   }

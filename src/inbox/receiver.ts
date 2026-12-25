@@ -118,7 +118,7 @@ export class EventReceiver {
     this.ignores = new Set(ignores);
     this.topics = [...new Set(handlers.map(({ definition }) => definition.topic))];
     this.logger = options.logger ?? console;
-    this.alarm = new WaitingAlarm(`[inbox] ${consumer}`, () => this.health(), this.logger, options);
+    this.alarm = new WaitingAlarm(`[inbox] ${consumer}`, { direction: 'in', name: consumer }, () => this.health(), this.logger, options);
     this.limits = {
       refusals: options.refusals ?? 5,
       batch: options.batch ?? 10,
