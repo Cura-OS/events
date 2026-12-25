@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { sql, type SQL } from 'drizzle-orm';
 import { type AlarmOptions, errorName, WaitingAlarm } from '../outbox/alarm';
+import { inTime, TooSlowError } from '../outbox/in-time';
 import type { EventDefinition } from '../outbox/define-event';
 import { rowsOf, type SqlExecutor } from '../outbox/outbox';
 import { schemaName } from '../outbox/schema';
@@ -424,21 +425,6 @@ export class EventReceiver {
       setAside: Number(row?.aside ?? 0),
       lastGoodRound: this.lastGoodRound,
     };
-  }
-}
-
-class TooSlowError extends Error {}
-
-async function inTime<T>(work: Promise<T>, ms: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new TooSlowError()), ms);
-  });
-  work.catch(() => undefined);
-  try {
-    return await Promise.race([work, late]);
-  } finally {
-    clearTimeout(timer);
   }
 }
 

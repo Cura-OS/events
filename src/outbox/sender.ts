@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { sql, type SQL } from 'drizzle-orm';
 import { type AlarmOptions, WaitingAlarm } from './alarm';
 import type { EventCatalog } from './define-event';
+import { inTime } from './in-time';
 import { failureOf, type MessageSender } from './kafka';
 import { rowsOf, type SqlExecutor } from './outbox';
 import { schemaName, SENDER_COLUMNS } from './schema';
@@ -137,12 +138,15 @@ export class OutboxSender {
     await this.messages.close();
   }
 
-  /** Until nothing is due any more, or until something could not be sent. */
+  /**
+   * Until nothing is due any more, or until something could not be sent. A batch gets the time for which it is claimed. One
+   * that hangs is given up then: its messages are free again, and all others must not wait for it.
+   */
   async sendAll(): Promise<number> {
     let sent = 0;
     for (;;) {
       // oxlint-disable-next-line eslint/no-await-in-loop -- the next batch depends on what this one freed
-      const round = await this.sendBatch();
+      const round = await inTime(this.sendBatch(), this.options.leaseMs);
       sent += round.sent;
       if (round.claimed === 0) break;
       if (round.sent < round.claimed) return sent;
