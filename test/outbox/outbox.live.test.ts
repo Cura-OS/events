@@ -252,7 +252,8 @@ describe.skipIf(!DATABASE || !BROKERS)('the event block on Postgres and Kafka', 
       close: async () => undefined,
     };
     const [one, two] = [sender(slow, { leaseMs: 200 }), sender(slow, { leaseMs: 5_000 })];
-    const first = one.sendAll();
+    // The first copy gives up when its time is over. What it hears later must change nothing.
+    const first = one.sendAll().catch((error: Error) => error.name);
     await Bun.sleep(300);
     const second = two.sendAll();
     await Bun.sleep(100);
@@ -267,7 +268,37 @@ describe.skipIf(!DATABASE || !BROKERS)('the event block on Postgres and Kafka', 
       ends.at(-1)!();
       await Bun.sleep(20);
     }
-    await Promise.all([first, second]);
+    await second;
+    expect(await first).toBe('TooSlowError');
+  });
+
+  test('one message that nobody ever answers does not hold up the others, nor the end of the service', async () => {
+    const went: string[] = [];
+    let hangs = true;
+    const messages: MessageSender = {
+      send: async ({ key }) => {
+        if (hangs) return new Promise<void>(() => undefined);
+        went.push(key);
+      },
+      close: async () => undefined,
+    };
+    const own = sender(messages, { leaseMs: 300, intervalMs: 20 });
+    const [stuck, later] = [randomUUID(), randomUUID()];
+    await add(stuck, 1);
+    own.start();
+    await Bun.sleep(150);
+    hangs = false;
+    await add(later, 1);
+    const end = Date.now() + 5_000;
+    while (went.length < 2 && Date.now() < end) await Bun.sleep(20);
+    expect(went.toSorted()).toEqual([stuck, later].toSorted());
+    expect(said.join()).toContain('TooSlowError');
+    hangs = true;
+    await add(randomUUID(), 1);
+    await Bun.sleep(100);
+    const before = Date.now();
+    await own.stop();
+    expect(Date.now() - before).toBeLessThan(2_000);
   });
 
   test('a broker nobody answers at and a topic that does not exist: both wait, nothing is set aside', async () => {
