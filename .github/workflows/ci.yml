@@ -63,7 +63,7 @@ jobs:
           path: curaos-parent
           persist-credentials: false
           clean: true
-          ref: b8bd4ec3d77acbe3c28f8d269e04d67a6d9bb85c
+          ref: 5327ec2b4f6ade088cb3543fb3cf51349ed53bea
           fetch-depth: 1
           submodules: false
       - name: Setup Bun
@@ -399,7 +399,7 @@ jobs:
     env:
       CURAOS_EVENTS_TEST_DATABASE_URL: postgres://postgres:test@127.0.0.1:5432/postgres
       CURAOS_EVENTS_TEST_KAFKA_BROKERS: 127.0.0.1:19092
-      CURAOS_PARENT_REVISION: b8bd4ec3d77acbe3c28f8d269e04d67a6d9bb85c
+      CURAOS_PARENT_REVISION: 5327ec2b4f6ade088cb3543fb3cf51349ed53bea
       CURAOS_MEMBER_PATH: backend/packages/events
       CURAOS_MEMBER_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
       CURAOS_SOURCE_SERVICES: ""
