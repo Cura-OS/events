@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { sql, type SQL } from 'drizzle-orm';
+import { type AlarmOptions, errorName, WaitingAlarm } from '../outbox/alarm';
 import type { EventDefinition } from '../outbox/define-event';
 import { rowsOf, type SqlExecutor } from '../outbox/outbox';
 import { schemaName } from '../outbox/schema';
@@ -37,7 +38,7 @@ export function on(
   return { definition, handle, refuses };
 }
 
-export interface EventReceiverOptions {
+export interface EventReceiverOptions extends AlarmOptions {
   /** The name of this receiver. It stays the same for ever: with a new one, every event has its effect again. */
   readonly consumer: string;
   readonly schema: string;
@@ -79,6 +80,9 @@ interface ClaimedRow {
 const FIRST_WAIT_MS = 1_000;
 const MAX_WAIT_MS = 60_000;
 const INSERT_ROWS = 100;
+/** So many batches in a row without one good message look like an outage: the next round tries again. */
+const BAD_BATCHES = 10;
+const SAY_AGAIN_MS = 300_000;
 const CONSUMER = /^[a-z][a-z0-9.-]{2,99}$/;
 const PERSON = /^[A-Za-z0-9][A-Za-z0-9._@-]{1,63}$/;
 
@@ -95,6 +99,9 @@ export class EventReceiver {
   private timer: ReturnType<typeof setInterval> | undefined;
   private round: Promise<unknown> | undefined;
   private lastGoodRound: Date | null = null;
+  private readonly alarm: WaitingAlarm;
+  /** By type and error, when it was last said and how often it happened since. */
+  private readonly said = new Map<string, { at: number; since: number }>();
 
   constructor(private readonly options: EventReceiverOptions) {
     const { consumer, schema, handlers, ignores = [] } = options;
@@ -111,6 +118,7 @@ export class EventReceiver {
     this.ignores = new Set(ignores);
     this.topics = [...new Set(handlers.map(({ definition }) => definition.topic))];
     this.logger = options.logger ?? console;
+    this.alarm = new WaitingAlarm(`[inbox] ${consumer}`, () => this.health(), this.logger, options);
     this.limits = {
       refusals: options.refusals ?? 5,
       batch: options.batch ?? 10,
@@ -185,17 +193,21 @@ export class EventReceiver {
         });
     }, this.limits.intervalMs);
     this.timer.unref?.();
+    this.alarm.start();
   }
 
   async stop(): Promise<void> {
     clearInterval(this.timer);
     this.timer = undefined;
     await this.round;
+    await this.alarm.stop();
   }
 
-  /** Until nothing is due any more, or until something has to wait. */
+  /** Until nothing is due any more, or until nothing works any more. A few bad messages stop no other. */
   async workAll(): Promise<number> {
     let done = 0;
+    let bad = 0;
+    let badBatches = 0;
     for (;;) {
       const claimId = randomUUID();
       // oxlint-disable-next-line eslint/no-await-in-loop -- the next batch depends on what this one freed
@@ -208,13 +220,18 @@ export class EventReceiver {
       if (broken) throw broken.reason;
       const good = results.filter((result) => result.status === 'fulfilled' && result.value).length;
       done += good;
-      if (good < rows.length) return done;
+      bad += rows.length - good;
+      badBatches = good === 0 ? badBatches + 1 : 0;
+      if (badBatches === BAD_BATCHES) return done;
     }
-    this.lastGoodRound = new Date();
+    if (bad === 0) this.lastGoodRound = new Date();
     return done;
   }
 
-  /** The first waiting message of each key, unless a given up one holds the key. */
+  /**
+   * The first waiting message of each key, unless a given up one holds the key. Those that never failed go
+   * first, so that many bad ones cannot hold up a good one.
+   */
   private claimSql(claimId: string): SQL {
     const free = (alias: SQL): SQL => sql`${alias}.consumer = ${this.consumer}
       AND ${alias}.scheduled_at <= clock_timestamp()
@@ -231,7 +248,7 @@ export class EventReceiver {
             SELECT 1 FROM ${this.refused} AS holder
             WHERE holder.consumer = own.consumer AND holder.topic = own.topic
               AND holder.order_key = own.order_key AND holder.holds AND holder.decision IS NULL)
-        ORDER BY own.seq LIMIT ${this.limits.batch}
+        ORDER BY (own.tries > 0), own.scheduled_at, own.seq LIMIT ${this.limits.batch}
         FOR UPDATE OF own SKIP LOCKED
       )
       UPDATE ${this.inbox} AS message
@@ -256,6 +273,7 @@ export class EventReceiver {
       await this.effect(handler, reading.event);
     } catch (error) {
       if (!(error instanceof MessageRefusedError)) {
+        this.sayThatItWaits(row, reading.event.type, error);
         await this.wait(row, claimId, codeOf(error), 0);
         return false;
       }
@@ -269,6 +287,20 @@ export class EventReceiver {
     }
     await this.finish(row, claimId);
     return true;
+  }
+
+  /** At the first failure and then now and then, so that an outage does not fill the log. */
+  private sayThatItWaits(row: ClaimedRow, type: string, error: unknown): void {
+    const what = `${type} (${errorName(error)}, ${codeOf(error)})`;
+    const last = this.said.get(what);
+    if (last && Date.now() - last.at < SAY_AGAIN_MS) {
+      last.since += 1;
+      return;
+    }
+    this.said.set(what, { at: Date.now(), since: 0 });
+    this.logger.error(
+      `[inbox] ${this.consumer}: message ${row.seq} waits after try ${row.tries + 1}: ${what}${last ? `, ${last.since} more failures like this since the last line` : ''}`,
+    );
   }
 
   /** The effect and the note of it, in one transaction of the service, as the tenant of the event. */

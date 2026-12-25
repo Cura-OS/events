@@ -228,6 +228,19 @@ describe.skipIf(!DATABASE || !BROKERS)('the event block on Postgres and Kafka', 
     expect((await own.health()).lastGoodRound).not.toBeNull();
   });
 
+  test('the alarm rings by itself while events wait too long', async () => {
+    const away: MessageSender = { send: () => Promise.reject(new Error('x')), close: async () => undefined };
+    const own = sender(away, { intervalMs: 20, alarmEveryMs: 30, alarmAfterSeconds: 100 });
+    await add(randomUUID(), 1);
+    own.start();
+    await Bun.sleep(200);
+    expect(said.join()).not.toContain('ALARM');
+    await database.owner.query("UPDATE svc.domain_outbox SET created_at = now() - interval '200 seconds'");
+    const end = Date.now() + 5_000;
+    while (!said.join().includes('ALARM') && Date.now() < end) await Bun.sleep(20);
+    expect(said.find((line) => line.includes('ALARM'))).toMatch(/^\[outbox\] svc: ALARM, the oldest message waits for 20\d seconds$/);
+  });
+
   test('a copy that was too slow does not free the next message while another copy sends this one again', async () => {
     const order = randomUUID();
     await add(order, 1);

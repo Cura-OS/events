@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { sql } from 'drizzle-orm';
@@ -96,6 +96,92 @@ describe.skipIf(!DATABASE)('the receiving side of the event block on Postgres', 
     await receiverOn(database).workAll();
     expect(await steps(order)).toEqual([1, 2]);
     expect(logged.join()).not.toContain('Jane');
+  });
+
+  test('a message that waits says so: at once, then now and then, without a word of the event', async () => {
+    const receiver = receiverOn(database, {
+      logger,
+      handlers: [
+        on(orderMoved, async () => {
+          throw new TypeError('Jane Doe is undefined');
+        }),
+        on(viewed, async () => {
+          throw Object.assign(new Error('x'), { name: 'Jane Doe' });
+        }),
+      ],
+    });
+    await receiver.take([record()]);
+    const [row] = await rows('SELECT seq FROM svc.event_inbox');
+    for (let round = 0; round < 8; round += 1) {
+      await receiver.workAll();
+      await letTimePass(database);
+    }
+    const first = `[inbox] svc.orders: message ${row!.seq} waits after try 1: curaos.order.moved.v1 (TypeError, error)`;
+    expect(logged).toEqual([first]);
+    const clock = spyOn(Date, 'now').mockReturnValue(Date.now() + 301_000);
+    try {
+      await receiver.workAll();
+    } finally {
+      clock.mockRestore();
+    }
+    expect(logged[1]).toBe(`${first.replace('try 1', 'try 9')}, 7 more failures like this since the last line`);
+    await receiver.take([record({ type: viewed.type })]);
+    await receiver.workAll();
+    expect(logged[2]).toContain('curaos.order.viewed.v1 (Error, error)');
+    expect(logged).toHaveLength(3);
+    expect(logged.join()).not.toContain('Jane');
+  });
+
+  test('the alarm rings by itself while a message waits too long, holds its key or cannot be seen', async () => {
+    const stuck = on(orderMoved, () => new Promise<void>(() => undefined));
+    const receiver = receiverOn(database, { logger, handlers: [stuck], intervalMs: 20, alarmEveryMs: 30, alarmAfterSeconds: 100, handlerMs: 1_000 });
+    await receiver.take([record()]);
+    receiver.start();
+    try {
+      await sleep(200);
+      expect(logged).toEqual([]);
+      await database.owner.query("UPDATE svc.event_inbox SET received_at = now() - interval '200 seconds'");
+      await until(async () => logged.some((line) => /ALARM, the oldest message waits for 20\d seconds/.test(line)));
+      await receiver.take([record({ value: 'no json' })]);
+      await until(async () => logged.some((line) => line.includes('ALARM, 1 given up messages hold their key')));
+      await database.owner.query('ALTER TABLE svc.event_refused RENAME TO away');
+      await until(async () => logged.some((line) => line.includes('ALARM, nobody can see what waits')));
+      await database.owner.query('ALTER TABLE svc.away RENAME TO event_refused');
+    } finally {
+      await receiver.stop();
+    }
+    const lines = logged.length;
+    await sleep(100);
+    expect(logged).toHaveLength(lines);
+  });
+
+  test('many bad messages do not hold up a good one, and a round with a bad one is no good round', async () => {
+    const good = randomUUID();
+    const handler = on(orderMoved, async (event, tx) => {
+      if (event.value.order_id !== good) throw new TypeError('x');
+      await effect('one')(event, tx);
+    });
+    const receiver = receiverOn(database, { handlers: [handler], logger });
+    await receiver.take(Array.from({ length: 300 }, () => record()));
+    await receiver.take([record({ order: good })]);
+    let rounds = 0;
+    for (; (await steps(good)).length === 0; rounds += 1) await receiver.workAll();
+    expect(rounds).toBeLessThanOrEqual(4);
+
+    const { lastGoodRound } = await receiver.health();
+    await letTimePass(database);
+    await receiver.take([record({ order: good, step: 2 })]);
+    expect(await receiver.workAll()).toBe(1);
+    expect((await receiver.health()).lastGoodRound).toEqual(lastGoodRound);
+    expect(await steps(good)).toEqual([1, 2]);
+  });
+
+  test('when nothing works, a round ends and leaves the rest for the next one', async () => {
+    const receiver = receiverOn(database, { serviceDb: nowhere(), logger });
+    await receiver.take(Array.from({ length: 130 }, () => record()));
+    expect(await receiver.workAll()).toBe(0);
+    expect(await rows('SELECT count(*)::int AS untouched FROM svc.event_inbox WHERE tries = 0')).toEqual([{ untouched: 30 }]);
+    expect(logged).toHaveLength(1);
   });
 
   test('a refusal counts; at the limit the message is kept, rings, holds its key and no other', async () => {

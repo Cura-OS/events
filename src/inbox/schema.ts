@@ -31,6 +31,7 @@ export function createInboxTablesSql(schema: string): string {
   CONSTRAINT event_inbox_once UNIQUE (consumer, fingerprint)
 )`,
     `CREATE INDEX event_inbox_order_idx ON ${own}.event_inbox (consumer, topic, order_key, seq)`,
+    `CREATE INDEX event_inbox_turn_idx ON ${own}.event_inbox (consumer, (tries > 0), scheduled_at, seq)`,
     `CREATE TABLE ${own}.event_refused (
   id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   seq             bigint NOT NULL,${message},

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { sql, type SQL } from 'drizzle-orm';
+import { type AlarmOptions, WaitingAlarm } from './alarm';
 import type { EventCatalog } from './define-event';
 import { failureOf, type MessageSender } from './kafka';
 import { rowsOf, type SqlExecutor } from './outbox';
@@ -9,7 +10,7 @@ export interface OutboxLogger {
   error(message: string): void;
 }
 
-export interface OutboxSenderOptions {
+export interface OutboxSenderOptions extends AlarmOptions {
   readonly batch?: number;
   readonly leaseMs?: number;
   readonly intervalMs?: number;
@@ -45,8 +46,9 @@ const MAX_WAIT_MS = 60_000;
  */
 export class OutboxSender {
   private readonly table: SQL;
-  private readonly options: Required<Omit<OutboxSenderOptions, 'logger'>>;
+  private readonly options: Required<Omit<OutboxSenderOptions, 'logger' | keyof AlarmOptions>>;
   private readonly logger: OutboxLogger;
+  private readonly alarm: WaitingAlarm;
   private timer: ReturnType<typeof setInterval> | undefined;
   private round: Promise<unknown> | undefined;
   private lastGoodRound: Date | null = null;
@@ -61,6 +63,15 @@ export class OutboxSender {
     this.table = sql`${sql.identifier(schemaName(schema))}.domain_outbox`;
     this.options = { ...DEFAULTS, ...options };
     this.logger = options.logger ?? console;
+    this.alarm = new WaitingAlarm(
+      `[outbox] ${schema}`,
+      async () => {
+        const { oldestWaitingSeconds, held } = await this.health();
+        return { oldestWaitingSeconds, holding: held };
+      },
+      this.logger,
+      options,
+    );
   }
 
   /**
@@ -109,12 +120,14 @@ export class OutboxSender {
         });
     }, this.options.intervalMs);
     this.timer.unref?.();
+    this.alarm.start();
   }
 
   async stop(): Promise<void> {
     clearInterval(this.timer);
     this.timer = undefined;
     await this.round;
+    await this.alarm.stop();
     await this.messages.close();
   }
 

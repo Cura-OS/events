@@ -156,7 +156,7 @@ await outbox.transaction(db, async (tx) => {
 - **Kafka away:** everything waits. **Refused for good** (too large, invalid): `hold` stops that key and rings, `skip` sets the message aside. `hold` is the default.
 - **Same event again:** `once` names what makes it the same. Other content is an error, unless the caller says `repeat: 'first'`.
 
-`startOutboxSender` runs the sending and refuses to start without `OUTBOX_SENDER_DATABASE_URL`, `KAFKA_BROKERS`, `KAFKA_USERNAME`, `KAFKA_PASSWORD` and `KAFKA_CA`, or with a database account that sees too little or may do too much. Only `CURAOS_OUTBOX_RELAY=off` keeps events without sending them. Do not tie readiness to `sender.health()`: an outage of Kafka must not take the service away. Make it an alarm.
+`startOutboxSender` runs the sending and refuses to start without `OUTBOX_SENDER_DATABASE_URL`, `KAFKA_BROKERS`, `KAFKA_USERNAME`, `KAFKA_PASSWORD` and `KAFKA_CA`, or with a database account that sees too little or may do too much. Only `CURAOS_OUTBOX_RELAY=off` keeps events without sending them. Do not tie readiness to `sender.health()`: an outage of Kafka must not take the service away. The sender logs `ALARM` by itself, see below.
 
 `createOutboxTableSql`, `upgradeOutboxTableSql` and `outboxGrantsSql` give the table and the rights of the two accounts.
 
@@ -182,13 +182,22 @@ const { receiver } = await startEventReceiver({
 
 | What happens | What the block does |
 |---|---|
-| The database is away, the code has a mistake, the handler is too slow | The message waits, with a growing pause up to a minute, and uses up no try. |
+| The database is away, the code has a mistake, the handler is too slow | The message waits, with a growing pause up to a minute, and uses up no try. An error is logged at the first failure and every five minutes, with the number of the message, the event type and the name of the error, never its text. |
 | The handler throws `MessageRefusedError` | Only this counts. After five times the message goes to `event_refused`. |
 | The message itself is wrong (header, key, value, tenant, topic) | It goes to `event_refused` at once. |
 | A message is refused | An error is logged with its number, without content. `whenRefused` of the event says whether the messages behind it with the same key wait (`hold`) or go on (`skip`). |
 | Somebody has looked at it | `retry(id, who)` takes it again before all that wait behind it. `letGo(id, who)` lets the others go on. The message stays in the table. |
 
-Messages with the same key keep their order, over all copies of the service. `createInboxTablesSql` and `inboxGrantsSql` give the tables and the rights of the two accounts. `health()` says how many messages hold others up, how long the oldest one waits and when the last round was good. `CURAOS_EVENT_RECEIVER=off` switches the receiver off, aloud.
+Messages with the same key keep their order, over all copies of the service. `createInboxTablesSql` and `inboxGrantsSql` give the tables and the rights of the two accounts. Messages that never failed go before those that did, so many bad ones cannot hold up a good one.
+
+**The alarm rings by itself.** Receiver and sender look every minute (`alarmEveryMs`) and log an error with the word `ALARM` when the oldest message waits longer than five minutes (`alarmAfterSeconds`), when a given up one holds its key, or when the table cannot be read. Whoever runs the service has to forward this word to a person. `health()` gives the same figures.
+
+**Clearing.** The block clears neither table; both grow until the operator of the service clears them.
+
+- `event_refused` keeps the whole content of each message. Delete a row when somebody has decided about it (`decision` is set) and the time for which the service has to keep such data is over. Never delete an undecided row: it holds its key.
+- `processed_events` holds numbers only. A row may go when the event cannot come again: later than the retention of the Kafka topic, and later than anybody would send it again by hand. **Clearing it too early lets an old event have its effect a second time.**
+
+ `CURAOS_EVENT_RECEIVER=off` switches the receiver off, aloud.
 
 `DurableInboundConsumer` passes a message over after some tries even when only the database was away. Do not use it for anything new.
 
