@@ -1,3 +1,4 @@
+/* oxlint-disable curaos/no-raw-db-client -- connects as the account that sends */
 /** One copy of a service that sends, as a process of its own. */
 import { KafkaMessageSender, OutboxSender } from '../../src/outbox';
 import { BROKERS, catalog } from './setup';

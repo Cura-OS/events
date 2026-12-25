@@ -1,3 +1,4 @@
+/* oxlint-disable curaos/no-raw-db-client, eslint/no-await-in-loop -- connects as the two accounts of a service and works slowly on purpose */
 /** One copy of a service that receives, as a process of its own. It is slow, so a test can kill it at work. */
 import { setTimeout as sleep } from 'node:timers/promises';
 import { drizzle } from 'drizzle-orm/node-postgres';

@@ -39,6 +39,11 @@ interface ClaimedRow {
 const DEFAULTS = { batch: 100, leaseMs: 60_000, intervalMs: 1_000 };
 const MAX_WAIT_MS = 60_000;
 
+/** A row that may be sent now. */
+const waits = (alias: SQL): SQL => sql`${alias}.status = 'pending' AND NOT ${alias}.held
+  AND ${alias}.scheduled_at <= clock_timestamp()
+  AND (${alias}.locked_until IS NULL OR ${alias}.locked_until <= clock_timestamp())`;
+
 /**
  * Sends what waits in the outbox, in order for each key. Any number of copies may run: a message is claimed
  * for a while, and one whose earlier neighbour waits is not claimed at all. A message is marked as sent only
@@ -158,9 +163,6 @@ export class OutboxSender {
   /** The first waiting message of each key. The kinds of event take turns, so a flood of one holds up no other. */
   private claimSql(claimId: string): SQL {
     const { table } = this;
-    const waits = (alias: SQL): SQL => sql`${alias}.status = 'pending' AND NOT ${alias}.held
-      AND ${alias}.scheduled_at <= clock_timestamp()
-      AND (${alias}.locked_until IS NULL OR ${alias}.locked_until <= clock_timestamp())`;
     return sql`
       WITH ready AS (
         SELECT own.id, own.seq, row_number() OVER (PARTITION BY own.event_kind ORDER BY own.seq) AS turn

@@ -94,9 +94,7 @@ export function record(fake: Fake = {}): KafkaRecord {
 export const letTimePass = (database: TestDatabase): Promise<unknown> =>
   database.owner.query("UPDATE svc.event_inbox SET scheduled_at = now() - interval '1 second', locked_until = NULL");
 
-export const nowhere = (): SqlExecutor => {
-  const away = async (): Promise<never> => {
-    throw Object.assign(new Error('Jane Doe is not reachable'), { code: 'ECONNREFUSED' });
-  };
-  return { execute: away, transaction: away };
+const away = async (): Promise<never> => {
+  throw Object.assign(new Error('Jane Doe is not reachable'), { code: 'ECONNREFUSED' });
 };
+export const nowhere = (): SqlExecutor => ({ execute: away, transaction: away });

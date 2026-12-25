@@ -1,3 +1,4 @@
+/* oxlint-disable eslint/no-await-in-loop -- the order of the steps is what these tests are about, and they wait in loops */
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -19,6 +20,7 @@ import { defineEvent, KafkaMessageSender, Outbox, OutboxSender, uuid } from '../
 import { BROKERS, catalog, DATABASE, inTenant, orderMoved, sealed, TOPIC, viewed, type TestDatabase } from '../outbox/setup';
 import { createInboxDatabase, effect, letTimePass, nowhere, receiverOn, record } from './setup';
 
+const nothing = (): void => undefined;
 async function until(what: () => Promise<boolean>, ms = 20_000): Promise<void> {
   const end = Date.now() + ms;
   while (!(await what())) {
@@ -170,7 +172,7 @@ describe.skipIf(!DATABASE)('the receiving side of the event block on Postgres', 
     const lines: string[] = [];
     let hangs = false;
     let asked = 0;
-    let answer = (): void => undefined;
+    let answer = nothing;
     const fine = { oldestWaitingSeconds: null, holding: 0, lastGoodRound: null };
     const alarm = new WaitingAlarm(
       'x',
@@ -469,7 +471,7 @@ describe.skipIf(!DATABASE)('the receiving side of the event block on Postgres', 
 
   test('a handler that hangs is cut off, and its message works at the next try', async () => {
     let hang = true;
-    let wake = (): void => {};
+    let wake = nothing;
     let late: Promise<unknown> = Promise.resolve();
     const handler = on(orderMoved, async (event, tx) => {
       await effect('one')(event, tx);

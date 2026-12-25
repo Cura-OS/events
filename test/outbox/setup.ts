@@ -1,3 +1,4 @@
+/* oxlint-disable curaos/no-raw-db-client, eslint/no-await-in-loop -- makes its own local database and accounts, one statement after the other */
 import { randomBytes } from 'node:crypto';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { Client, Pool } from 'pg';

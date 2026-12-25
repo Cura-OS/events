@@ -48,9 +48,9 @@ export class WaitingAlarm {
     this.longest = options.alarmLookMs ?? 10_000;
     if (!(this.after > 0 && this.every > 0 && this.longest > 0)) throw new Error('the alarm needs times above zero');
     const meter = metrics.getMeter('@curaos/events');
-    const gauge = (name: string, description: string, read: (last: Waiting) => number) =>
+    const gauge = (metric: string, description: string, read: (last: Waiting) => number) =>
       [
-        meter.createObservableGauge(name, { description }),
+        meter.createObservableGauge(metric, { description }),
         ((result) => {
           if (this.last) result.observe(read(this.last), this.labels);
         }) as ObservableCallback,
@@ -87,6 +87,7 @@ export class WaitingAlarm {
    * earlier one is old by now and is not believed.
    */
   private async ask(look: { readonly isOver: boolean }): Promise<Waiting> {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- waits for its turn, and another one may have taken it meanwhile
     while (this.asked) await this.asked.catch(() => undefined);
     if (look.isOver) throw new LookTimeoutError();
     this.asked = this.waiting().finally(() => {

@@ -1,3 +1,4 @@
+/* oxlint-disable eslint/no-await-in-loop -- the order of the steps is what these tests are about, and they wait in loops */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
@@ -26,6 +27,7 @@ import {
   type TestDatabase,
 } from './setup';
 
+const real = (): MessageSender => new KafkaMessageSender({ brokers: [BROKERS!], clientId: 'test' });
 interface Received {
   readonly key: string;
   readonly value: Record<string, unknown>;
@@ -83,11 +85,10 @@ describe.skipIf(!DATABASE || !BROKERS)('the event block on Postgres and Kafka', 
     said.length = 0;
   });
   afterEach(async () => {
-    await Promise.all(senders.splice(0).map((sender) => sender.stop()));
+    await Promise.all(senders.splice(0).map((each) => each.stop()));
     await database.drop();
   });
 
-  const real = (): MessageSender => new KafkaMessageSender({ brokers: [BROKERS!], clientId: 'test' });
   function sender(messages: MessageSender = real(), options: OutboxSenderOptions = {}): OutboxSender {
     const made = new OutboxSender(database.open(database.senderUrl).db, 'svc', catalog, messages, { logger, ...options });
     senders.push(made);
