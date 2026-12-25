@@ -65,6 +65,12 @@
     "*": {
       "node": [
         "dist/node.d.ts"
+      ],
+      "outbox": [
+        "dist/outbox/index.d.ts"
+      ],
+      "inbox": [
+        "dist/inbox/index.d.ts"
       ]
     }
   },
