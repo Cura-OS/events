@@ -132,6 +132,38 @@ Private material stays out of this README:
 
 ---
 
+## Sending events: `@curaos/events/outbox`
+
+An event is written in the transaction of what it tells of, and sent to Kafka afterwards. The library replaces the copies of `domain-outbox` and `kafka-outbox` in the services.
+
+```ts
+const orderMoved = defineEvent(
+  'curaos.order.moved.v1',
+  { topic: 'curaos.order.events.v1', person: false, key: 'order_id' },
+  { order_id: uuid(), state: code(['open', 'done']), moved_at: instant() },
+);
+const outbox = new Outbox('order_core', new EventCatalog([orderMoved]));
+
+await outbox.transaction(db, async (tx) => {
+  await tx.db.execute(/* the change itself */);
+  await tx.enqueue(orderMoved, { tenantId, value, once: [orderId, step], correlationId, occurredAt });
+});
+```
+
+- **No free text.** There is no kind of field for it. An event carries ids, codes, times and versions; whoever needs the content reads it from the service.
+- **Order** holds for each key, with any number of copies of the service.
+- **Sent** means confirmed by all replicas in sync. After a crash a message may come twice, with the same `event_id`.
+- **Kafka away:** everything waits. **Refused for good** (too large, invalid): `hold` stops that key and rings, `skip` sets the message aside. `hold` is the default.
+- **Same event again:** `once` names what makes it the same. Other content is an error, unless the caller says `repeat: 'first'`.
+
+`startOutboxSender` runs the sending and refuses to start without `OUTBOX_SENDER_DATABASE_URL`, `KAFKA_BROKERS`, `KAFKA_USERNAME`, `KAFKA_PASSWORD` and `KAFKA_CA`, or with a database account that sees too little or may do too much. Only `CURAOS_OUTBOX_RELAY=off` keeps events without sending them. Do not tie readiness to `sender.health()`: an outage of Kafka must not take the service away. Make it an alarm.
+
+`createOutboxTableSql`, `upgradeOutboxTableSql` and `outboxGrantsSql` give the table and the rights of the two accounts.
+
+The live tests need `CURAOS_EVENTS_TEST_DATABASE_URL` and `CURAOS_EVENTS_TEST_KAFKA_BROKERS`, both local.
+
+---
+
 ## Maintainers
 
 - CuraOS Team - [GitHub](https://github.com/Cura-OS)
