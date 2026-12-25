@@ -21,6 +21,7 @@ export type Fields = Readonly<Record<string, Field>>;
 
 const FIELD_NAME = /^[a-z][a-zA-Z0-9_]{0,63}$/;
 const CODE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const NAME = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 // Version and variant are checked, so a telephone number with zeros before it is no UUID.
 const UUID_SOURCE = '[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}';
 export const UUID = new RegExp(`^${UUID_SOURCE}$`);
@@ -48,6 +49,23 @@ export function code(entries: readonly string[]): Field {
   return {
     kind: 'code',
     describe: `one of: ${entries.join(', ')}`,
+    valid: (value) => typeof value === 'string' && known.has(value),
+  };
+}
+
+/**
+ * One of a fixed list of names out of the code, such as `CREATE`, `TenantSettings` or `mfaRequired`. For an event
+ * whose words are part of a seal and cannot be written small. New events take `code`.
+ */
+export function name(entries: readonly string[]): Field {
+  if (entries.length === 0) throw new Error('a list of names needs an entry');
+  for (const entry of entries) {
+    if (!NAME.test(entry)) throw new Error('a name out of the code has only letters, digits and _');
+  }
+  const known = new Set(entries);
+  return {
+    kind: 'name',
+    describe: `one of the names: ${entries.join(', ')}`,
     valid: (value) => typeof value === 'string' && known.has(value),
   };
 }

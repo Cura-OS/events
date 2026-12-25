@@ -51,8 +51,8 @@ export function upgradeOutboxTableSql(schema: string): string {
     .map((column) => `ADD COLUMN IF NOT EXISTS ${column.trim().replaceAll(/\s+/g, ' ')}`);
   return [
     `ALTER TABLE ${table} ${columns.join(', ')}, ALTER COLUMN payload DROP NOT NULL`,
-    // Rows from before keep what they have: the text of their jsonb is what was sent until now.
-    `UPDATE ${table} SET value = payload::text WHERE value IS NULL AND status = 'pending'`,
+    // Rows from before, and those an older copy still writes, have no value. The sender reads their payload; an
+    // UPDATE here would see no row under an ordinary account, because of the row rules, and say nothing.
     ...sharedStatements(schema),
     `DROP INDEX IF EXISTS "${schema}".domain_outbox_idempotency_key_unique`,
   ].join(';\n--> statement-breakpoint\n').concat(';\n');

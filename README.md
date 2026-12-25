@@ -151,12 +151,14 @@ await outbox.transaction(db, async (tx) => {
 ```
 
 - **No free text.** There is no kind of field for it. An event carries ids, codes, times and versions; whoever needs the content reads it from the service.
-- **Order** holds for each key, with any number of copies of the service.
+- **Order** holds for each key within one topic, as in Kafka itself, with any number of copies of the service.
 - **Sent** means confirmed by all replicas in sync. After a crash a message may come twice, with the same `event_id`.
 - **Kafka away:** everything waits. **Refused for good** (too large, invalid): `hold` stops that key and rings, `skip` sets the message aside. `hold` is the default.
 - **Same event again:** `once` names what makes it the same. Other content is an error, unless the caller says `repeat: 'first'`.
 
 `startOutboxSender` runs the sending and refuses to start without `OUTBOX_SENDER_DATABASE_URL`, `KAFKA_BROKERS`, `KAFKA_USERNAME`, `KAFKA_PASSWORD` and `KAFKA_CA`, or with a database account that sees too little or may do too much. Only `CURAOS_OUTBOX_RELAY=off` keeps events without sending them. Do not tie readiness to `sender.health()`: an outage of Kafka must not take the service away. The sender logs `ALARM` by itself, see below.
+
+An event goes out when it is declared. A service that already has a `domain_outbox` and has not declared its events names their topics in `undeclaredTopics`, each one only after somebody has looked at what its events say: Kafka keeps them. Events of any other topic stay, hold nobody up, and the alarm names the topic.
 
 `createOutboxTableSql`, `upgradeOutboxTableSql` and `outboxGrantsSql` give the table and the rights of the two accounts.
 

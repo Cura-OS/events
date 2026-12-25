@@ -319,10 +319,11 @@ describe.skipIf(!DATABASE || !BROKERS)('the event block on Postgres and Kafka', 
       database.as(tenant, (tx) => outbox.on(tx).enqueue(viewed, event({ order_id: skipped, step, more })));
     await add(held, 1);
     await view(1, large);
-    await database.owner.query("UPDATE svc.domain_outbox SET topic = 'curaos.test.small.v1'");
     await database.owner.query("UPDATE svc.domain_outbox SET value = rpad(value, 1000) WHERE event_kind = $1", [orderMoved.type]);
     await add(held, 2);
     await view(2);
+    // All of them in the topic that takes only small messages: the order holds within one topic.
+    await database.owner.query("UPDATE svc.domain_outbox SET topic = 'curaos.test.small.v1'");
     await add(other, 1);
     const own = sender();
     while ((await own.sendAll()) > 0);
@@ -521,6 +522,37 @@ describe.skipIf(!DATABASE || !BROKERS)('the event block on Postgres and Kafka', 
     expect(said.at(-1)).toContain('switched off');
   });
 
+  test('an event nobody declared stays, holds nobody up and is named; a named topic goes out', async () => {
+    const key = randomUUID();
+    const put = (topic: string, kind: string | null) =>
+      database.owner.query(
+        `INSERT INTO svc.domain_outbox (id, tenant_id, topic, message_key, headers, idempotency_key, value, event_kind)
+         VALUES (gen_random_uuid(), $1, $2, $3, '{}', gen_random_uuid()::text, $4, $5)`,
+        [tenant, topic, key, topic, kind],
+      );
+    await put('svc.unseen.v1', null);
+    await put('svc.unknown-kind.v1', 'svc.other.v1');
+    await put('svc.looked-at.v1', null);
+    await put(TOPIC, orderMoved.type);
+    const sent: string[] = [];
+    const messages: MessageSender = { send: async (message) => void sent.push(message.value), close: async () => undefined };
+
+    const own = sender(messages, { undeclaredTopics: ['svc.looked-at.v1'] });
+    await own.sendAll();
+    expect(sent).toEqual(['svc.looked-at.v1', TOPIC]);
+    expect(await own.health()).toMatchObject({
+      undeclared: ['svc.unknown-kind.v1', 'svc.unseen.v1'], oldestWaitingSeconds: null, held: 0, setAside: 0,
+    });
+
+    await database.owner.query(`UPDATE svc.domain_outbox SET value = NULL WHERE topic = 'svc.unseen.v1'`);
+    // The empty one stands before the other one of the same tenant and key, but in another topic.
+    await sender(messages, { undeclaredTopics: ['svc.unseen.v1', 'svc.unknown-kind.v1'] }).sendAll();
+    expect(sent.slice(2)).toEqual(['svc.unknown-kind.v1']);
+    expect((await rows('topic, status, held, failure_code')).filter((row) => row.held)).toEqual([
+      { topic: 'svc.unseen.v1', status: 'pending', held: true, failure_code: 'no_value' },
+    ]);
+  });
+
   test('the table of the generator is changed without losing what waits in it', async () => {
     const old = await createDatabase(`
       CREATE TABLE svc.domain_outbox (
@@ -530,17 +562,19 @@ describe.skipIf(!DATABASE || !BROKERS)('the event block on Postgres and Kafka', 
         last_error text, scheduled_at timestamptz NOT NULL DEFAULT now(), locked_until timestamptz, claim_id uuid,
         published_at timestamptz, created_at timestamptz NOT NULL DEFAULT now());
       CREATE UNIQUE INDEX domain_outbox_idempotency_key_unique ON svc.domain_outbox (idempotency_key);
+      CREATE POLICY tenant_isolation ON svc.domain_outbox USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid);
       INSERT INTO svc.domain_outbox (tenant_id, topic, message_key, payload, idempotency_key)
-        VALUES ('${tenant}', '${TOPIC}', 'old', '{"a": 1}', 'old');
+        VALUES ('${tenant}', '${TOPIC}', 'old', '{"a": 1, "in": {"b": [2]}}', 'old');
+      ALTER TABLE svc.domain_outbox ENABLE ROW LEVEL SECURITY; ALTER TABLE svc.domain_outbox FORCE ROW LEVEL SECURITY;
       ${upgradeOutboxTableSql('svc')} ${upgradeOutboxTableSql('svc')}`);
     try {
       const sent: string[] = [];
       const own = new OutboxSender(old.open(old.senderUrl).db, 'svc', catalog, {
         send: async (message) => void sent.push(message.value),
         close: async () => undefined,
-      });
+      }, { undeclaredTopics: [TOPIC] });
       await own.sendAll();
-      expect(sent).toEqual(['{"a": 1}']);
+      expect(sent.map((value) => JSON.parse(value))).toEqual([{ a: 1, in: { b: [2] } }]);
       await inTenant(old.open(old.serviceUrl).db, tenant, (tx) => outbox.on(tx).enqueue(orderMoved, moved(randomUUID(), 1)));
     } finally {
       await old.drop();

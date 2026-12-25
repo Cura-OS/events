@@ -8,6 +8,7 @@ export {
   hash,
   instant,
   list,
+  name,
   object,
   optional,
   ref,

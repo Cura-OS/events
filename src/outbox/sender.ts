@@ -15,6 +15,12 @@ export interface OutboxSenderOptions extends AlarmOptions {
   readonly batch?: number;
   readonly leaseMs?: number;
   readonly intervalMs?: number;
+  /**
+   * Topics whose events go out although the catalog does not know them, exactly as they stand. For a service that
+   * has not declared its events yet: name a topic only after somebody has looked at what its events say. An event
+   * of any other topic stays, holds nobody up, and the alarm names the topic.
+   */
+  readonly undeclaredTopics?: readonly string[];
   readonly logger?: OutboxLogger;
 }
 
@@ -23,6 +29,8 @@ export interface OutboxHealth {
   readonly oldestWaitingSeconds: number | null;
   readonly held: number;
   readonly setAside: number;
+  /** Topics of events that stay, because they are neither declared nor named in `undeclaredTopics`. */
+  readonly undeclared: readonly string[];
   /** When everything that was due went out. */
   readonly lastGoodRound: Date | null;
 }
@@ -31,22 +39,26 @@ interface ClaimedRow {
   readonly id: string;
   readonly topic: string;
   readonly message_key: string;
-  readonly value: string;
+  readonly value: string | null;
   readonly headers: Record<string, string> | string;
   readonly event_kind: string | null;
   readonly retry_count: number;
 }
 
-const DEFAULTS = { batch: 100, leaseMs: 60_000, intervalMs: 1_000 };
+const DEFAULTS = { batch: 100, leaseMs: 60_000, intervalMs: 1_000, undeclaredTopics: [] as readonly string[] };
 const MAX_WAIT_MS = 60_000;
 
-/** A row that may be sent now. */
+/** A row that is due. */
 const waits = (alias: SQL): SQL => sql`${alias}.status = 'pending' AND NOT ${alias}.held
   AND ${alias}.scheduled_at <= clock_timestamp()
   AND (${alias}.locked_until IS NULL OR ${alias}.locked_until <= clock_timestamp())`;
 
+class EmptyEventError extends Error {
+  override readonly name = 'EmptyEventError';
+}
+
 /**
- * Sends what waits in the outbox, in order for each key. Any number of copies may run: a message is claimed
+ * Sends what waits in the outbox, in order for each key of a topic; Kafka knows no order across topics. Any number of copies may run: a message is claimed
  * for a while, and one whose earlier neighbour waits is not claimed at all. A message is marked as sent only
  * after Kafka has confirmed it; a crash in between sends it twice, with the same `event_id`.
  */
@@ -159,22 +171,29 @@ export class OutboxSender {
   private async sendBatch(): Promise<{ readonly claimed: number; readonly sent: number }> {
     const claimId = randomUUID();
     const rows = rowsOf<ClaimedRow>(await this.db.execute(this.claimSql(claimId)));
-    // Each row of a batch has a key of its own, so they may go at the same time.
+    // Each row of a batch has a topic and key of its own, so they may go at the same time.
     const results = await Promise.all(rows.map((row) => this.sendOne(row, claimId)));
     return { claimed: rows.length, sent: results.filter(Boolean).length };
   }
 
-  /** The first waiting message of each key. The kinds of event take turns, so a flood of one holds up no other. */
+  /** An event somebody has looked at: declared, or its topic is named. */
+  private known(alias: SQL): SQL {
+    const list = (values: readonly string[]): SQL => sql`(${JSON.stringify(values)}::text)::jsonb`;
+    return sql`(coalesce(${list(this.catalog.types())} ? ${alias}.event_kind, false)
+      OR ${list(this.options.undeclaredTopics)} ? ${alias}.topic)`;
+  }
+
+  /** The first waiting message of each key of a topic. The kinds of event take turns, so a flood of one holds up no other. */
   private claimSql(claimId: string): SQL {
     const { table } = this;
     return sql`
       WITH ready AS (
         SELECT own.id, own.seq, row_number() OVER (PARTITION BY own.event_kind ORDER BY own.seq) AS turn
         FROM ${table} AS own
-        WHERE ${waits(sql`own`)} AND NOT EXISTS (
+        WHERE ${waits(sql`own`)} AND ${this.known(sql`own`)} AND NOT EXISTS (
           SELECT 1 FROM ${table} AS earlier
-          WHERE earlier.tenant_id = own.tenant_id AND earlier.message_key = own.message_key
-            AND earlier.status = 'pending' AND earlier.seq < own.seq)
+          WHERE earlier.tenant_id = own.tenant_id AND earlier.topic = own.topic AND earlier.message_key = own.message_key
+            AND earlier.status = 'pending' AND earlier.seq < own.seq AND ${this.known(sql`earlier`)})
       ), claim AS (
         SELECT chosen.id FROM ${table} AS chosen JOIN ready ON ready.id = chosen.id
         WHERE ${waits(sql`chosen`)}
@@ -185,12 +204,15 @@ export class OutboxSender {
       SET claim_id = ${claimId}::uuid,
           locked_until = clock_timestamp() + ${this.options.leaseMs} * interval '1 millisecond'
       FROM claim WHERE message.id = claim.id
-      RETURNING message.id, message.topic, message.message_key, message.value, message.headers,
+      RETURNING message.id, message.topic, message.message_key, message.headers,
+                coalesce(message.value, to_jsonb(message) ->> 'payload') AS value,
                 message.event_kind, message.retry_count`;
   }
 
   private async sendOne(row: ClaimedRow, claimId: string): Promise<boolean> {
     try {
+      // Kafka takes an empty message as "forget this key", and it would count as sent.
+      if (row.value === null) throw new EmptyEventError();
       await this.messages.send({
         topic: row.topic,
         key: row.message_key,
@@ -210,7 +232,7 @@ export class OutboxSender {
   }
 
   private async failed(row: ClaimedRow, claimId: string, error: unknown): Promise<void> {
-    const { forGood, code } = failureOf(error);
+    const { forGood, code } = error instanceof EmptyEventError ? { forGood: true, code: 'no_value' } : failureOf(error);
     const rule = row.event_kind === null ? undefined : this.catalog.get(row.event_kind)?.whenRefused;
     const skip = forGood && rule !== undefined && rule !== 'hold';
     const hold = forGood && !skip;
@@ -242,16 +264,24 @@ export class OutboxSender {
   }
 
   async health(): Promise<OutboxHealth> {
-    const [row] = rowsOf<{ oldest: string | number | null; held: string | number; aside: string | number }>(
+    const [row] = rowsOf<{
+      oldest: string | number | null;
+      held: string | number;
+      aside: string | number;
+      undeclared: readonly string[] | string | null;
+    }>(
       await this.db.execute(sql`
-        SELECT extract(epoch FROM clock_timestamp() - min(created_at) FILTER (WHERE status = 'pending')) AS oldest,
-               count(*) FILTER (WHERE held) AS held, count(*) FILTER (WHERE status = 'failed') AS aside
-        FROM ${this.table} WHERE status <> 'published'`),
+        SELECT extract(epoch FROM clock_timestamp() - min(created_at) FILTER (WHERE status = 'pending' AND known)) AS oldest,
+               count(*) FILTER (WHERE held) AS held, count(*) FILTER (WHERE status = 'failed') AS aside,
+               jsonb_agg(DISTINCT topic) FILTER (WHERE status = 'pending' AND NOT known) AS undeclared
+        FROM (SELECT status, held, created_at, topic, ${this.known(sql`waiting`)} AS known
+              FROM ${this.table} AS waiting WHERE status <> 'published') AS rows`),
     );
     return {
       oldestWaitingSeconds: row?.oldest == null ? null : Number(row.oldest),
       held: Number(row?.held ?? 0),
       setAside: Number(row?.aside ?? 0),
+      undeclared: typeof row?.undeclared === 'string' ? (JSON.parse(row.undeclared) as string[]) : (row?.undeclared ?? []),
       lastGoodRound: this.lastGoodRound,
     };
   }
