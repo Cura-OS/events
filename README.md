@@ -158,7 +158,7 @@ await outbox.transaction(db, async (tx) => {
 
 `startOutboxSender` runs the sending and refuses to start without `OUTBOX_SENDER_DATABASE_URL`, `KAFKA_BROKERS`, `KAFKA_USERNAME`, `KAFKA_PASSWORD` and `KAFKA_CA`, or with a database account that sees too little or may do too much. Only `CURAOS_OUTBOX_RELAY=off` keeps events without sending them. Do not tie readiness to `sender.health()`: an outage of Kafka must not take the service away. The sender logs `ALARM` by itself, see below.
 
-An event goes out when it is declared. A service that already has a `domain_outbox` and has not declared its events names their topics in `undeclaredTopics`, each one only after somebody has looked at what its events say: Kafka keeps them. Events of any other topic stay, hold nobody up, and the alarm names the topic.
+An event goes out when it is declared. A service that already has a `domain_outbox` and has not declared its events names their topics in `undeclaredTopics`, each one only after somebody has looked at what its events say: Kafka keeps them. Events of any other topic stay, hold nobody up, and the alarm names the topic. When a topic is named later, its old events go out after newer declared ones of the same topic and key, because they held nobody up: name a topic late only when its receivers can bear old after new.
 
 `createOutboxTableSql`, `upgradeOutboxTableSql` and `outboxGrantsSql` give the table and the rights of the two accounts.
 
