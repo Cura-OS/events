@@ -48,6 +48,8 @@ interface ClaimedRow {
 const DEFAULTS = { batch: 100, leaseMs: 60_000, intervalMs: 1_000, undeclaredTopics: [] as readonly string[] };
 const MAX_WAIT_MS = 60_000;
 
+const jsonList = (values: readonly string[]): SQL => sql`(${JSON.stringify(values)}::text)::jsonb`;
+
 /** A row that is due. */
 const waits = (alias: SQL): SQL => sql`${alias}.status = 'pending' AND NOT ${alias}.held
   AND ${alias}.scheduled_at <= clock_timestamp()
@@ -178,9 +180,8 @@ export class OutboxSender {
 
   /** An event somebody has looked at: declared, or its topic is named. */
   private known(alias: SQL): SQL {
-    const list = (values: readonly string[]): SQL => sql`(${JSON.stringify(values)}::text)::jsonb`;
-    return sql`(coalesce(${list(this.catalog.types())} ? ${alias}.event_kind, false)
-      OR ${list(this.options.undeclaredTopics)} ? ${alias}.topic)`;
+    return sql`(coalesce(${jsonList(this.catalog.types())} ? ${alias}.event_kind, false)
+      OR ${jsonList(this.options.undeclaredTopics)} ? ${alias}.topic)`;
   }
 
   /** The first waiting message of each key of a topic. The kinds of event take turns, so a flood of one holds up no other. */
