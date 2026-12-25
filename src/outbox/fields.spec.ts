@@ -46,7 +46,7 @@ describe('no kind of field takes a word, a name or a number of a person', () => 
   });
 
   test('codes and kinds of a reference cannot be sentences', () => {
-    for (const make of [() => f.code(['Jane Doe']), () => f.code(['ok', 'x'.repeat(65)]), () => f.code([]), () => f.ref(['Jane Doe']), () => f.ref([])]) {
+    for (const make of [() => f.code(['Jane Doe']), () => f.name(['Jane Doe']), () => f.name([]), () => f.name(['a-b']), () => f.code(['ok', 'x'.repeat(65)]), () => f.code([]), () => f.ref(['Jane Doe']), () => f.ref([])]) {
       expect(make).toThrow();
     }
   });
@@ -108,5 +108,13 @@ describe('a declaration', () => {
       ['days', 'list', false],
       ['days[].day', 'date', true],
     ]);
+  });
+
+  test('a name out of the code: only from its list, also inside a list', () => {
+    const changed = f.list(f.name(['mfaRequired', 'theme']));
+    expect(f.name(['CREATE', 'UPDATE']).valid('CREATE')).toBe(true);
+    expect(f.name(['CREATE', 'UPDATE']).valid('create')).toBe(false);
+    expect(changed.valid(['theme', 'mfaRequired'])).toBe(true);
+    expect(changed.valid(['theme', 'Jane'])).toBe(false);
   });
 });

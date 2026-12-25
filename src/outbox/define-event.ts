@@ -13,7 +13,7 @@ export interface EventOptions {
   readonly topic: string;
   /** The event is about a person. */
   readonly person: boolean;
-  /** Messages with the same key stay in order. `tenant`, or the name of a field that holds an id. */
+  /** Messages of a topic with the same key stay in order. `tenant`, or the name of a field that holds an id. */
   readonly key: string;
   readonly whenRefused?: WhenRefused;
   /** Fields that may differ when the same event comes again, for example the time of the second try. */
@@ -77,6 +77,10 @@ export class EventCatalog {
 
   get(type: string): EventDefinition | undefined {
     return this.byType.get(type);
+  }
+
+  types(): readonly string[] {
+    return [...this.byType.keys()];
   }
 
   has(definition: EventDefinition): boolean {

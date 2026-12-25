@@ -13,6 +13,8 @@ export interface Waiting {
   readonly oldestWaitingSeconds: number | null;
   /** Given up messages that hold others up until a person decides. */
   readonly holding: number;
+  /** Topics of events that nobody declared or named. They stay and hold nobody up. */
+  readonly undeclared?: readonly string[];
   readonly lastGoodRound: Date | null;
 }
 
@@ -105,11 +107,14 @@ export class WaitingAlarm {
         limit = setTimeout(() => reject(new LookTimeoutError()), this.longest);
       });
       this.last = await Promise.race([this.ask(look), silence]);
-      const { oldestWaitingSeconds: oldest, holding } = this.last;
+      const { oldestWaitingSeconds: oldest, holding, undeclared = [] } = this.last;
       if (oldest !== null && oldest >= this.after) {
         this.logger.error(`${this.name}: ALARM, the oldest message waits for ${Math.floor(oldest)} seconds`);
       }
       if (holding > 0) this.logger.error(`${this.name}: ALARM, ${holding} given up messages hold their key until somebody decides`);
+      if (undeclared.length > 0) {
+        this.logger.error(`${this.name}: ALARM, events are kept because nobody has said that they may go out: ${undeclared.join(', ')}`);
+      }
     } catch (error) {
       this.last = undefined;
       this.logger.error(`${this.name}: ALARM, nobody can see what waits (${errorName(error)})`);
