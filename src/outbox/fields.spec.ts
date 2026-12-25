@@ -30,6 +30,8 @@ describe('no kind of field takes a word, a name or a number of a person', () => 
 
   test('a telephone number is neither a count nor a UUID', () => {
     expect(f.count().valid(4_915_112_345_678)).toBe(false);
+    expect(f.amount().valid(4_915_112_345_678)).toBe(false);
+    expect([f.amount().valid(-1_999), f.amount().look]).toEqual([true, 'a large amount can be a telephone number']);
     expect(f.uuid().valid('00000000-0000-0000-0000-491511234567')).toBe(false);
     expect(f.uuid().valid(randomUUID())).toBe(true);
     expect(f.count({ max: 9_999_999_999 }).look).toContain('telephone');

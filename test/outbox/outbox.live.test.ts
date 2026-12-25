@@ -213,6 +213,7 @@ describe.skipIf(!DATABASE || !BROKERS)('the event block on Postgres and Kafka', 
     for (const step of [1, 2, 3]) await add(order, step);
     expect(await own.sendAll()).toBe(0);
     expect((await own.health()).oldestWaitingSeconds).toBeGreaterThan(0);
+    expect((await own.health()).lastGoodRound).toBeNull();
     expect(await rows('status, held, failure_code, retry_count')).toEqual([
       { status: 'pending', held: false, failure_code: 'KafkaJSConnectionError', retry_count: 1 },
       { status: 'pending', held: false, failure_code: null, retry_count: 0 },
@@ -224,6 +225,7 @@ describe.skipIf(!DATABASE || !BROKERS)('the event block on Postgres and Kafka', 
     expect(await own.sendAll()).toBe(4);
     expect((await arrived([order], 4)).map((each) => each.value.step)).toEqual([1, 2, 3, 4]);
     expect((await own.health()).oldestWaitingSeconds).toBeNull();
+    expect((await own.health()).lastGoodRound).not.toBeNull();
   });
 
   test('a copy that was too slow does not free the next message while another copy sends this one again', async () => {
@@ -352,6 +354,20 @@ describe.skipIf(!DATABASE || !BROKERS)('the event block on Postgres and Kafka', 
       { value: undefined },
       { text },
       { once: [word] },
+      { once: ['Jane-Doe-overdose'] },
+      { once: ['4915112345678'] },
+      { once: [4_915_112_345_678] },
+      { once: [`Jane:${randomUUID()}`] },
+      { once: [{ field: 'Jane' }] },
+      { value: new (class {
+          constructor(readonly inner: Record<string, unknown>) {
+            Object.assign(this, inner);
+            Object.defineProperty(this, 'inner', { enumerable: false });
+          }
+          toJSON() {
+            return { ...this.inner, note: 'Jane Doe overdose' };
+          }
+        })({ ...good.value }) as unknown as Record<string, unknown> },
       { once: [] },
       { correlationId: word },
       { eventId: word },
@@ -367,9 +383,16 @@ describe.skipIf(!DATABASE || !BROKERS)('the event block on Postgres and Kafka', 
     }
     const small = new Outbox('svc', catalog, 300);
     await expect(database.as(tenant, (tx) => small.on(tx).enqueue(orderMoved, good))).rejects.toThrow('too large');
+    expect(await rows('id')).toEqual([]);
     const foreign = { ...orderMoved };
     await expect(database.as(tenant, (tx) => outbox.on(tx).enqueue(foreign, good))).rejects.toThrow('not in the catalog');
-    expect(await rows('id')).toEqual([]);
+    const plain = await database.as(tenant, (tx) =>
+      outbox.on(tx).enqueue(orderMoved, { ...good, once: [{ field: 'order_id' }, { field: 'state' }, 3, good.occurredAt.toISOString()] }),
+    );
+    expect((await rows('idempotency_key'))[0]).toEqual({
+      idempotency_key: `${orderMoved.type}:${String(good.value?.order_id)}:open:3:${good.occurredAt.toISOString()}`,
+    });
+    expect(plain.repeated).toBe(false);
   });
 
   test('a value that Kafka refuses stands in no log line and in no column of the failure', async () => {
@@ -405,6 +428,13 @@ describe.skipIf(!DATABASE || !BROKERS)('the event block on Postgres and Kafka', 
       'SELECT * FROM svc.orders',
     ]) {
       await expect(run(database.senderUrl, statement)).rejects.toThrow();
+    }
+    await expect(sender().assertAccount()).resolves.toBeUndefined();
+    const account = new URL(database.senderUrl).username;
+    for (const column of ['value', 'topic', 'message_key', 'headers', 'tenant_id']) {
+      await database.owner.query(`GRANT UPDATE (${column}) ON svc.domain_outbox TO ${account}`);
+      await expect(sender().assertAccount()).rejects.toThrow('may change what an event says');
+      await database.owner.query(`REVOKE UPDATE (${column}) ON svc.domain_outbox FROM ${account}`);
     }
     await expect(sender().assertAccount()).resolves.toBeUndefined();
   });

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { sql, type SQL } from 'drizzle-orm';
 import { assertValue, EventCatalog, EventRefusedError, type EventDefinition } from './define-event';
-import { UUID } from './fields';
+import { count, instant, UUID } from './fields';
 import { schemaName } from './schema';
 
 /** What the outbox needs of a drizzle database or transaction, whatever driver is below it. */
@@ -16,8 +16,11 @@ export interface NewOutboxEvent {
   readonly value?: Readonly<Record<string, unknown>>;
   /** Sent letter by letter as given, so a checksum over it stays right. Must be what the library would write. */
   readonly text?: string;
-  /** What makes this event the same one when it comes again: ids, codes, times. At least one. */
-  readonly once: readonly string[];
+  /**
+   * What makes this event the same one when it comes again, at least one: UUIDs, times, small numbers, or
+   * fields of the value by their name, which are checked already.
+   */
+  readonly once: readonly (string | number | { readonly field: string })[];
   /** `equal`, the default: a repeat with other content is an error. `first`: the first one counts. */
   readonly repeat?: 'equal' | 'first';
   readonly correlationId: string;
@@ -37,7 +40,7 @@ export interface OutboxTransaction<Db extends SqlExecutor = SqlExecutor> {
   enqueue(definition: EventDefinition, event: NewOutboxEvent): Promise<EnqueuedEvent>;
 }
 
-const PART = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const SMALL_NUMBER = 100_000;
 /** Kafka takes one megabyte by default. The rest is for its own frame. */
 export const DEFAULT_MAX_BYTES = 900_000;
 
@@ -82,8 +85,9 @@ export class Outbox {
     })) {
       if (!UUID.test(id)) refuse(`${name} is no UUID`);
     }
-    if (event.once.length === 0 || event.once.some((part) => !PART.test(part))) {
-      refuse('once takes ids, codes and times');
+    const once = event.once.map((part) => oncePart(part, value));
+    if (once.length === 0 || once.includes(undefined)) {
+      refuse('once takes UUIDs, times, small numbers and names of fields');
     }
     if (Number.isNaN(event.occurredAt.getTime())) refuse('occurredAt is no time');
 
@@ -99,7 +103,7 @@ export class Outbox {
     if (Buffer.byteLength(text) + Buffer.byteLength(JSON.stringify(headers)) > this.maxBytes) {
       refuse('it is too large');
     }
-    const idempotencyKey = [definition.type, ...event.once].join(':');
+    const idempotencyKey = [definition.type, ...once].join(':');
     const contentHash = hashOf(value, definition);
 
     // Two writers of one key wait here for each other, so the numbers of a key come in the order of the commits.
@@ -136,6 +140,20 @@ export class Outbox {
   }
 }
 
+function oncePart(
+  part: NewOutboxEvent['once'][number],
+  value: Readonly<Record<string, unknown>>,
+): string | undefined {
+  if (typeof part === 'object') {
+    const own = Object.hasOwn(value, part.field) ? value[part.field] : undefined;
+    return ['string', 'number', 'boolean'].includes(typeof own) ? String(own) : undefined;
+  }
+  if (typeof part === 'number') {
+    return count({ max: SMALL_NUMBER }).valid(part) ? String(part) : undefined;
+  }
+  return UUID.test(part) || instant().valid(part) ? part : undefined;
+}
+
 function contentOf(
   definition: EventDefinition,
   event: NewOutboxEvent,
@@ -143,23 +161,22 @@ function contentOf(
   if ((event.value === undefined) === (event.text === undefined)) {
     throw new EventRefusedError(definition.type, 'it needs either a value or a text');
   }
-  if (event.text === undefined) {
-    assertValue(definition, event.value);
-    const text = JSON.stringify(event.value);
-    return { value: JSON.parse(text) as Record<string, unknown>, text };
-  }
+  // What is sent is a text, so the text is what is checked. An object can say something else about itself
+  // (`toJSON`) than its fields show.
+  let text: string | undefined;
   let value: unknown;
   try {
-    value = JSON.parse(event.text);
+    text = event.text ?? JSON.stringify(event.value);
+    value = JSON.parse(text);
   } catch {
-    throw new EventRefusedError(definition.type, 'its text is no JSON');
+    throw new EventRefusedError(definition.type, 'it is no JSON');
   }
   assertValue(definition, value);
   // A name twice in one object would hide the first of the two from the check above.
-  if (JSON.stringify(value) !== event.text) {
+  if (JSON.stringify(value) !== text) {
     throw new EventRefusedError(definition.type, 'its text is not the one this value has');
   }
-  return { value: value as Record<string, unknown>, text: event.text };
+  return { value: value as Record<string, unknown>, text };
 }
 
 function hashOf(value: Readonly<Record<string, unknown>>, definition: EventDefinition): string {

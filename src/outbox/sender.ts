@@ -21,6 +21,7 @@ export interface OutboxHealth {
   readonly oldestWaitingSeconds: number | null;
   readonly held: number;
   readonly setAside: number;
+  /** When everything that was due went out. */
   readonly lastGoodRound: Date | null;
 }
 
@@ -67,7 +68,7 @@ export class OutboxSender {
    * hide rows without an error, so without this check an empty outbox and a blind sender look the same.
    */
   async assertAccount(): Promise<void> {
-    const [account] = rowsOf<{ everything: boolean; rule: boolean; sees: boolean; writes: boolean; sends: boolean }>(
+    const [account] = rowsOf<{ everything: boolean; rule: boolean; sees: boolean; writes: boolean; sends: boolean; content: boolean }>(
       await this.db.execute(sql`
         SELECT (SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user) AS everything,
                EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = ${this.schema}
@@ -75,7 +76,10 @@ export class OutboxSender {
                has_table_privilege(c.oid, 'SELECT') AS sees,
                has_table_privilege(c.oid, 'INSERT, DELETE, TRUNCATE') AS writes,
                (SELECT bool_and(has_column_privilege(c.oid, name, 'UPDATE'))
-                  FROM unnest(${sql.raw(`ARRAY[${SENDER_COLUMNS.map((name) => `'${name}'`).join(', ')}]`)}) AS name) AS sends
+                  FROM unnest(${sql.raw(`ARRAY[${SENDER_COLUMNS.map((name) => `'${name}'`).join(', ')}]`)}) AS name) AS sends,
+               (SELECT bool_or(has_column_privilege(c.oid, attname, 'UPDATE')) FROM pg_attribute
+                  WHERE attrelid = c.oid AND attnum > 0 AND NOT attisdropped
+                    AND NOT attname = ANY (${sql.raw(`ARRAY[${SENDER_COLUMNS.map((name) => `'${name}'`).join(', ')}]`)})) AS content
         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
         WHERE n.nspname = ${this.schema} AND c.relname = 'domain_outbox'`),
     );
@@ -87,6 +91,7 @@ export class OutboxSender {
     if (!account.rule) refuse('no row rule lets it see the events of all tenants, so it would find none');
     if (!account.sees || !account.sends) refuse('it may not read the events or not mark them as sent');
     if (account.writes) refuse('it may add or delete events, and should only send them');
+    if (account.content) refuse('it may change what an event says or whose it is, and should only send it');
   }
 
   start(): void {
@@ -120,8 +125,10 @@ export class OutboxSender {
       // oxlint-disable-next-line eslint/no-await-in-loop -- the next batch depends on what this one freed
       const round = await this.sendBatch();
       sent += round.sent;
-      if (round.claimed === 0 || round.sent < round.claimed) break;
+      if (round.claimed === 0) break;
+      if (round.sent < round.claimed) return sent;
     }
+    // Only now: a round in which something could not go out is no good one.
     this.lastGoodRound = new Date();
     return sent;
   }

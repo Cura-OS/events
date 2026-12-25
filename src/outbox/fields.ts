@@ -25,6 +25,8 @@ const CODE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const UUID_SOURCE = '[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}';
 export const UUID = new RegExp(`^${UUID_SOURCE}$`);
 const DEFAULT_MAX_COUNT = 100_000;
+/** A hundred thousand of a currency with a hundred coins. */
+const DEFAULT_MAX_AMOUNT = 10_000_000;
 
 const text = (value: unknown, form: RegExp): boolean => typeof value === 'string' && form.test(value);
 
@@ -111,13 +113,16 @@ export function ref(kinds: readonly string[]): Field {
   };
 }
 
-/** Money without a person: whole units of the smallest coin and the currency beside it as a code. */
-export function amount(): Field {
+/** Money without a person, in the smallest coin. The currency stands beside it as a code. */
+export function amount(options: { readonly max?: number } = {}): Field {
+  const max = options.max ?? DEFAULT_MAX_AMOUNT;
+  if (!Number.isSafeInteger(max) || max < 0) throw new Error('the limit of an amount is a whole number');
   return {
     kind: 'amount',
-    describe: 'amount in the smallest coin',
+    describe: `amount in the smallest coin up to ${max}`,
     money: true,
-    valid: (value) => Number.isSafeInteger(value),
+    look: 'a large amount can be a telephone number',
+    valid: (value) => Number.isSafeInteger(value) && Math.abs(value as number) <= max,
   };
 }
 
