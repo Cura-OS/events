@@ -1,12 +1,16 @@
 {
   "name": "@curaos/events",
   "description": "CuraOS typed event schema contracts for event-led architecture.",
-  "version": "0.2.0",
+  "version": "0.4.0",
   "devDependencies": {
-    "oxlint": "1.68.0",
     "@curaos/tsconfig": "workspace:*",
     "@types/bun": "1.3.14",
     "@types/node": "22.19.19",
+    "@types/pg": "8.16.0",
+    "drizzle-orm": "0.45.2",
+    "kafkajs": "2.2.4",
+    "oxlint": "1.68.0",
+    "pg": "8.16.3",
     "typescript": "5.9.3",
     "zod": "4.4.3"
   },
@@ -20,6 +24,14 @@
     "./node": {
       "types": "./dist/node.d.ts",
       "node": "./dist/node.js"
+    },
+    "./outbox": {
+      "types": "./dist/outbox/index.d.ts",
+      "node": "./dist/outbox/index.js"
+    },
+    "./inbox": {
+      "types": "./dist/inbox/index.d.ts",
+      "node": "./dist/inbox/index.js"
     }
   },
   "files": [
@@ -29,6 +41,9 @@
   "main": "./dist/index.js",
   "packageManager": "bun@1.3.14",
   "peerDependencies": {
+    "@opentelemetry/api": "1.9.1",
+    "drizzle-orm": "0.45.2",
+    "kafkajs": "2.2.4",
     "zod": "4.4.3"
   },
   "private": true,
@@ -48,7 +63,23 @@
   "types": "./dist/index.d.ts",
   "typesVersions": {
     "*": {
-      "node": ["dist/node.d.ts"]
+      "node": [
+        "dist/node.d.ts"
+      ],
+      "outbox": [
+        "dist/outbox/index.d.ts"
+      ],
+      "inbox": [
+        "dist/inbox/index.d.ts"
+      ]
+    }
+  },
+  "peerDependenciesMeta": {
+    "drizzle-orm": {
+      "optional": true
+    },
+    "kafkajs": {
+      "optional": true
     }
   }
 }
