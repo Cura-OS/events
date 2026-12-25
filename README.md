@@ -198,7 +198,7 @@ Messages with the same key keep their order, over all copies of the service. `cr
 | `curaos_event_holding` | above 0 |
 | `curaos_event_last_good_round_timestamp_seconds` | only to look at: it stands still while one message waits |
 
-A number that is missing has to ring too: the service is away, or it cannot read its table.
+A number that is missing has to ring too: the service is away, or it cannot read its table, or the database gives no answer for 10 seconds (`alarmLookMs`).
 
 **Clearing.** The block clears neither table; both grow until the operator of the service clears them.
 

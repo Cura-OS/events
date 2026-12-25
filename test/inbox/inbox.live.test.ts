@@ -14,6 +14,7 @@ import {
   startEventReceiver,
   type KafkaRecord,
 } from '../../src/inbox';
+import { WaitingAlarm } from '../../src/outbox/alarm';
 import { defineEvent, KafkaMessageSender, Outbox, OutboxSender, uuid } from '../../src/outbox';
 import { BROKERS, catalog, DATABASE, inTenant, orderMoved, sealed, TOPIC, viewed, type TestDatabase } from '../outbox/setup';
 import { createInboxDatabase, effect, letTimePass, nowhere, receiverOn, record } from './setup';
@@ -154,6 +155,58 @@ describe.skipIf(!DATABASE)('the receiving side of the event block on Postgres', 
     const lines = logged.length;
     await sleep(100);
     expect(logged).toHaveLength(lines);
+  });
+
+  test('a look that never answers rings and measures nothing, and the next one works again', async () => {
+    let reads: ObservableCallback[] = [];
+    metrics.setGlobalMeterProvider({
+      getMeter: () => ({
+        createObservableGauge: () => ({
+          addCallback: (read: ObservableCallback) => reads.push(read),
+          removeCallback: (read: ObservableCallback) => (reads = reads.filter((each) => each !== read)),
+        }),
+      }),
+    } as never);
+    const lines: string[] = [];
+    let hangs = false;
+    let asked = 0;
+    let answer = (): void => undefined;
+    const fine = { oldestWaitingSeconds: null, holding: 0, lastGoodRound: null };
+    const alarm = new WaitingAlarm(
+      'x',
+      { direction: 'in', name: 'x' },
+      () => {
+        asked += 1;
+        return hangs ? new Promise((resolve) => (answer = () => resolve(fine))) : Promise.resolve(fine);
+      },
+      { ...logger, error: (line: string) => void lines.push(line) },
+      { alarmEveryMs: 10, alarmLookMs: 20 },
+    );
+    const measured = (): number => {
+      let count = 0;
+      for (const read of reads) void read({ observe: () => (count += 1) } as never);
+      return count;
+    };
+    try {
+      alarm.start();
+      await until(async () => measured() === 3);
+      expect(lines).toEqual([]);
+      hangs = true;
+      await until(async () => lines.length > 2);
+      const open = asked;
+      expect(measured()).toBe(0);
+      expect(new Set(lines)).toEqual(new Set(['x: ALARM, nobody can see what waits (LookTimeoutError)']));
+      await until(async () => lines.length > 5);
+      expect(asked).toBe(open);
+      hangs = false;
+      answer();
+      await until(async () => measured() === 3);
+      hangs = true;
+      await until(async () => measured() === 0);
+      await alarm.stop();
+    } finally {
+      metrics.disable();
+    }
   });
 
   test('the gauges of both directions follow the table, and say nothing while it cannot be read', async () => {

@@ -5,6 +5,8 @@ export interface AlarmOptions {
   /** From this age of the oldest waiting message on, an error is logged at each look. */
   readonly alarmAfterSeconds?: number;
   readonly alarmEveryMs?: number;
+  /** A look without an answer for so long is one that failed. */
+  readonly alarmLookMs?: number;
 }
 
 export interface Waiting {
@@ -12,6 +14,10 @@ export interface Waiting {
   /** Given up messages that hold others up until a person decides. */
   readonly holding: number;
   readonly lastGoodRound: Date | null;
+}
+
+class LookTimeoutError extends Error {
+  override readonly name = 'LookTimeoutError';
 }
 
 /**
@@ -23,8 +29,10 @@ export interface Waiting {
 export class WaitingAlarm {
   private readonly after: number;
   private readonly every: number;
+  private readonly longest: number;
   private timer: ReturnType<typeof setInterval> | undefined;
   private current: Promise<void> | undefined;
+  private asked: Promise<Waiting> | undefined;
   private last: Waiting | undefined;
   private readonly gauges: readonly (readonly [ObservableGauge, ObservableCallback])[];
 
@@ -37,7 +45,8 @@ export class WaitingAlarm {
   ) {
     this.after = options.alarmAfterSeconds ?? 300;
     this.every = options.alarmEveryMs ?? 60_000;
-    if (!(this.after > 0 && this.every > 0)) throw new Error('the alarm needs times above zero');
+    this.longest = options.alarmLookMs ?? 10_000;
+    if (!(this.after > 0 && this.every > 0 && this.longest > 0)) throw new Error('the alarm needs times above zero');
     const meter = metrics.getMeter('@curaos/events');
     const gauge = (name: string, description: string, read: (last: Waiting) => number) =>
       [
@@ -74,8 +83,17 @@ export class WaitingAlarm {
   }
 
   private async look(): Promise<void> {
+    let limit: ReturnType<typeof setTimeout> | undefined;
     try {
-      this.last = await this.waiting();
+      // A database that stands still gives no error. The question stays open, so that not each look takes one more
+      // connection from the work.
+      this.asked ??= this.waiting().finally(() => {
+        this.asked = undefined;
+      });
+      const silence = new Promise<never>((_, reject) => {
+        limit = setTimeout(() => reject(new LookTimeoutError()), this.longest);
+      });
+      this.last = await Promise.race([this.asked, silence]);
       const { oldestWaitingSeconds: oldest, holding } = this.last;
       if (oldest !== null && oldest >= this.after) {
         this.logger.error(`${this.name}: ALARM, the oldest message waits for ${Math.floor(oldest)} seconds`);
@@ -84,6 +102,8 @@ export class WaitingAlarm {
     } catch (error) {
       this.last = undefined;
       this.logger.error(`${this.name}: ALARM, nobody can see what waits (${errorName(error)})`);
+    } finally {
+      clearTimeout(limit);
     }
   }
 }
