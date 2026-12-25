@@ -82,18 +82,28 @@ export class WaitingAlarm {
     await this.current;
   }
 
+  /**
+   * One question at a time, so that not each look takes one more connection from the work. The answer to an
+   * earlier one is old by now and is not believed.
+   */
+  private async ask(look: { readonly isOver: boolean }): Promise<Waiting> {
+    while (this.asked) await this.asked.catch(() => undefined);
+    if (look.isOver) throw new LookTimeoutError();
+    this.asked = this.waiting().finally(() => {
+      this.asked = undefined;
+    });
+    return this.asked;
+  }
+
   private async look(): Promise<void> {
     let limit: ReturnType<typeof setTimeout> | undefined;
+    const look = { isOver: false };
     try {
-      // A database that stands still gives no error. The question stays open, so that not each look takes one more
-      // connection from the work.
-      this.asked ??= this.waiting().finally(() => {
-        this.asked = undefined;
-      });
+      // A database that stands still gives no error.
       const silence = new Promise<never>((_, reject) => {
         limit = setTimeout(() => reject(new LookTimeoutError()), this.longest);
       });
-      this.last = await Promise.race([this.asked, silence]);
+      this.last = await Promise.race([this.ask(look), silence]);
       const { oldestWaitingSeconds: oldest, holding } = this.last;
       if (oldest !== null && oldest >= this.after) {
         this.logger.error(`${this.name}: ALARM, the oldest message waits for ${Math.floor(oldest)} seconds`);
@@ -103,6 +113,7 @@ export class WaitingAlarm {
       this.last = undefined;
       this.logger.error(`${this.name}: ALARM, nobody can see what waits (${errorName(error)})`);
     } finally {
+      look.isOver = true;
       clearTimeout(limit);
     }
   }

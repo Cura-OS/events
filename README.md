@@ -200,6 +200,10 @@ Messages with the same key keep their order, over all copies of the service. `cr
 
 A number that is missing has to ring too: the service is away, or it cannot read its table, or the database gives no answer for 10 seconds (`alarmLookMs`).
 
+Give the client of the database a limit for a query as well (`query_timeout` of `pg`, some seconds above
+`alarmLookMs`) and TCP keepalive. Without them a line that is dead without an error keeps the alarm ringing
+until a restart, even when the database is back.
+
 **Clearing.** The block clears neither table; both grow until the operator of the service clears them.
 
 - `event_refused` keeps the whole content of each message. Delete a row when somebody has decided about it (`decision` is set) and the time for which the service has to keep such data is over. Never delete an undecided row: it holds its key.

@@ -209,6 +209,55 @@ describe.skipIf(!DATABASE)('the receiving side of the event block on Postgres', 
     }
   });
 
+  test('an answer that comes during a later look is not taken for a new one', async () => {
+    let read: ObservableCallback | undefined;
+    metrics.setGlobalMeterProvider({
+      getMeter: () => ({
+        createObservableGauge: (name: string) => ({
+          addCallback: (each: ObservableCallback) => {
+            if (name === 'curaos_event_holding') read = each;
+          },
+          removeCallback: () => undefined,
+        }),
+      }),
+    } as never);
+    const lines: string[] = [];
+    const answers: ((holding: number) => void)[] = [];
+    const shown = new Set<number>();
+    const alarm = new WaitingAlarm(
+      'x',
+      { direction: 'in', name: 'x' },
+      () => new Promise((resolve) => answers.push((holding) => resolve({ oldestWaitingSeconds: null, holding, lastGoodRound: null }))),
+      { ...logger, error: (line: string) => void lines.push(line) },
+      { alarmEveryMs: 1_000, alarmLookMs: 900 },
+    );
+    const look = (): void => void read?.({ observe: (value: number) => shown.add(value) } as never);
+    try {
+      alarm.start();
+      await until(async () => lines.length === 1);
+      // The second look runs from 1000 to 1900.
+      await Bun.sleep(150);
+      expect(answers.length).toBe(1);
+      answers[0]!(7);
+      await until(async () => answers.length === 2);
+      look();
+      expect(shown).toEqual(new Set());
+      answers[1]!(0);
+      await until(async () => {
+        look();
+        return shown.size > 0;
+      });
+      expect(shown).toEqual(new Set([0]));
+      expect(lines.length).toBe(1);
+      answers.at(-1)!(0);
+    } finally {
+      const stopped = alarm.stop();
+      for (const answer of answers) answer(0);
+      await stopped;
+      metrics.disable();
+    }
+  });
+
   test('the gauges of both directions follow the table, and say nothing while it cannot be read', async () => {
     const gauges = new Map<string, Set<ObservableCallback>>();
     metrics.setGlobalMeterProvider({
