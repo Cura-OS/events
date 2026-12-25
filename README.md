@@ -164,6 +164,34 @@ The live tests need `CURAOS_EVENTS_TEST_DATABASE_URL` and `CURAOS_EVENTS_TEST_KA
 
 ---
 
+## Receiving events: `@curaos/events/inbox`
+
+Messages go from Kafka into a table of the service first, and Kafka is told only when they are safe there. From the table each one has its effect once, in the transaction of the effect.
+
+```ts
+const orders = on(orderMoved, async (event, tx) => {
+  if (!(await known(tx, event.value.order_id))) throw new MessageRefusedError('order_unknown');
+  await move(tx, event.value);
+}, { refuses: ['order_unknown'] });
+
+const { receiver } = await startEventReceiver({
+  receiver: { consumer: 'shipping.orders', schema: 'shipping', serviceDb, handlers: [orders] },
+  connect,
+});
+```
+
+| What happens | What the block does |
+|---|---|
+| The database is away, the code has a mistake, the handler is too slow | The message waits, with a growing pause up to a minute, and uses up no try. |
+| The handler throws `MessageRefusedError` | Only this counts. After five times the message goes to `event_refused`. |
+| The message itself is wrong (header, key, value, tenant, topic) | It goes to `event_refused` at once. |
+| A message is refused | An error is logged with its number, without content. `whenRefused` of the event says whether the messages behind it with the same key wait (`hold`) or go on (`skip`). |
+| Somebody has looked at it | `retry(id, who)` takes it again before all that wait behind it. `letGo(id, who)` lets the others go on. The message stays in the table. |
+
+Messages with the same key keep their order, over all copies of the service. `createInboxTablesSql` and `inboxGrantsSql` give the tables and the rights of the two accounts. `health()` says how many messages hold others up, how long the oldest one waits and when the last round was good. `CURAOS_EVENT_RECEIVER=off` switches the receiver off, aloud.
+
+`DurableInboundConsumer` passes a message over after some tries even when only the database was away. Do not use it for anything new.
+
 ## Maintainers
 
 - CuraOS Team - [GitHub](https://github.com/Cura-OS)

@@ -77,6 +77,7 @@ export async function createDatabase(tableSql = createOutboxTableSql('svc')): Pr
   const open = (url: string) => {
     const pool = new Pool({ connectionString: url, max: 20 });
     pool.on('error', () => undefined);
+    pool.on('connect', (client) => client.on('error', () => undefined));
     pools.push(pool);
     return { db: drizzle(pool) as unknown as SqlExecutor, pool };
   };

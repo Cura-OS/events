@@ -1,4 +1,4 @@
-import { Kafka, logLevel, type Producer } from 'kafkajs';
+import { Kafka, logLevel, type KafkaConfig, type Producer } from 'kafkajs';
 
 export interface OutboxMessage {
   readonly topic: string;
@@ -26,7 +26,7 @@ const REQUIRED = ['KAFKA_BROKERS', 'KAFKA_USERNAME', 'KAFKA_PASSWORD', 'KAFKA_CA
 export function kafkaSettingsFrom(env: NodeJS.ProcessEnv, clientId: string): KafkaSettings {
   const missing = REQUIRED.filter((name) => !env[name]?.trim());
   if (missing.length > 0) {
-    throw new Error(`the service cannot send its events, these settings are missing: ${missing.join(', ')}`);
+    throw new Error(`the service cannot reach Kafka, these settings are missing: ${missing.join(', ')}`);
   }
   return {
     clientId,
@@ -38,24 +38,26 @@ export function kafkaSettingsFrom(env: NodeJS.ProcessEnv, clientId: string): Kaf
   };
 }
 
+export function kafkaOptions(settings: KafkaSettings): KafkaConfig {
+  return {
+    clientId: settings.clientId,
+    brokers: [...settings.brokers],
+    // The library writes no log of its own: kafkajs would print what it could not send.
+    logLevel: logLevel.NOTHING,
+    connectionTimeout: 5_000,
+    requestTimeout: 10_000,
+    retry: { retries: 2, initialRetryTime: 200, maxRetryTime: 2_000 },
+    ...(settings.ssl ? { ssl: { ca: [...settings.ssl.ca] } } : {}),
+    ...(settings.sasl ? { sasl: { mechanism: 'scram-sha-512' as const, ...settings.sasl } } : {}),
+  };
+}
+
 export class KafkaMessageSender implements MessageSender {
   private readonly producer: Producer;
   private connected: Promise<void> | undefined;
 
   constructor(settings: KafkaSettings) {
-    this.producer = new Kafka({
-      clientId: settings.clientId,
-      brokers: [...settings.brokers],
-      // The library writes no log of its own: kafkajs would print what it could not send.
-      logLevel: logLevel.NOTHING,
-      connectionTimeout: 5_000,
-      requestTimeout: 10_000,
-      retry: { retries: 2, initialRetryTime: 200, maxRetryTime: 2_000 },
-      ...(settings.ssl ? { ssl: { ca: [...settings.ssl.ca] } } : {}),
-      ...(settings.sasl
-        ? { sasl: { mechanism: 'scram-sha-512' as const, ...settings.sasl } }
-        : {}),
-    }).producer({ idempotent: true, maxInFlightRequests: 1, allowAutoTopicCreation: false });
+    this.producer = new Kafka(kafkaOptions(settings)).producer({ idempotent: true, maxInFlightRequests: 1, allowAutoTopicCreation: false });
   }
 
   async send(message: OutboxMessage): Promise<void> {

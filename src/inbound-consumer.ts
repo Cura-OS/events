@@ -110,6 +110,9 @@ const partitionKey = (record: Pick<ConsumerRecord, 'topic' | 'partition'>) =>
 /**
  * Broker-neutral, at-least-once inbound orchestration.
  *
+ * @deprecated A database that is away uses up its tries, and then the message is passed over. Use
+ * `@curaos/events/inbox`.
+ *
  * Ordering is effect, durable checkpoint, then broker commit. Poison records are
  * durably dead-lettered before the same checkpoint and commit sequence.
  */
