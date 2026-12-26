@@ -67,7 +67,7 @@ export interface InboxHealth {
   readonly holding: number;
   /** Given up and not decided yet, their key goes on. */
   readonly setAside: number;
-  /** When everything that was due had its effect. */
+  /** Last clean round, or the last worker progress for a clinic with no pending or held work. */
   readonly lastGoodRound: Date | null;
 }
 
@@ -101,6 +101,7 @@ export class EventReceiver {
   private timer: ReturnType<typeof setInterval> | undefined;
   private round: Promise<unknown> | undefined;
   private lastGoodRound: Date | null = null;
+  private lastProgress: Date | null = null;
   private readonly alarm: WaitingAlarm;
   /** By type and error, when it was last said and how often it happened since. */
   private readonly said = new Map<string, { at: number; since: number }>();
@@ -226,7 +227,10 @@ export class EventReceiver {
       badBatches = good === 0 ? badBatches + 1 : 0;
       if (badBatches === BAD_BATCHES) return done;
     }
-    if (bad === 0) this.lastGoodRound = new Date();
+    if (bad === 0) {
+      this.lastGoodRound = new Date();
+      this.lastProgress = this.lastGoodRound;
+    }
     return done;
   }
 
@@ -271,12 +275,17 @@ export class EventReceiver {
       return true;
     }
     const handler = this.handlers.get(reading.event.type)!;
+    let entered = false;
     try {
-      await this.effect(handler, reading.event);
+      await this.effect(handler, reading.event, () => { entered = true; });
     } catch (error) {
       if (!(error instanceof MessageRefusedError)) {
         this.sayThatItWaits(row, reading.event.type, error);
-        await this.wait(row, claimId, codeOf(error), 0);
+        const code = codeOf(error);
+        await this.wait(row, claimId, code, 0);
+        // PostgreSQL's statement timeout (57014) can beat the handler timer.
+        // A connection timeout before the handler ran proves nothing about the service.
+        if (entered && (error instanceof TooSlowError || code === '57014')) this.lastProgress = new Date();
         return false;
       }
       const code = handler.refuses.includes(error.code) ? error.code : 'code_undeclared';
@@ -288,6 +297,7 @@ export class EventReceiver {
       return false;
     }
     await this.finish(row, claimId);
+    this.lastProgress = new Date();
     return true;
   }
 
@@ -306,7 +316,7 @@ export class EventReceiver {
   }
 
   /** The effect and the note of it, in one transaction of the service, as the tenant of the event. */
-  private async effect(handler: EventHandler, event: ReceivedEvent): Promise<void> {
+  private async effect(handler: EventHandler, event: ReceivedEvent, entered: () => void): Promise<void> {
     const { serviceDb } = this.options;
     if (!serviceDb.transaction) throw new Error('a receiver needs a database that can open a transaction');
     const { handlerMs } = this.limits;
@@ -324,6 +334,7 @@ export class EventReceiver {
       );
       if (noted.length === 0) return;
       try {
+        entered();
         await inTime(handler.handle(event, tx), handlerMs);
       } catch (error) {
         if (error instanceof TooSlowError) {
@@ -412,7 +423,7 @@ export class EventReceiver {
     return rows.length === 1;
   }
 
-  /** Scope the backlog only. The worker clock is shared, and unattributable records count everywhere. */
+  /** Unattributable records count everywhere. Only a proven empty clinic can use progress during a round. */
   async health(tenantId?: string): Promise<InboxHealth> {
     const tenant = tenantId?.toLowerCase();
     if (tenant !== undefined && !UUID.test(tenant)) throw new Error('invalid inbox tenant');
@@ -433,7 +444,8 @@ export class EventReceiver {
       oldestWaitingSeconds: row?.oldest == null ? null : Number(row.oldest),
       holding: Number(row?.holding ?? 0),
       setAside: Number(row?.aside ?? 0),
-      lastGoodRound: this.lastGoodRound,
+      lastGoodRound: tenant !== undefined && row?.oldest === null && Number(row.holding) === 0
+        ? this.lastProgress : this.lastGoodRound,
     };
   }
 }

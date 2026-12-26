@@ -91,6 +91,7 @@ describe.skipIf(!DATABASE)('the receiving side of the event block on Postgres', 
         await letTimePass(database);
       }
       expect((await receiver.health()).lastGoodRound).toBeNull();
+      if ('serviceDb' in broken) expect((await receiver.health(randomUUID())).lastGoodRound).toBeNull();
     }
     expect(waits.every((wait, index) => index === 0 || wait > waits[index - 1]! * 1.3 || wait > 55)).toBe(true);
     expect(Math.max(...waits)).toBeLessThanOrEqual(60);
@@ -484,6 +485,55 @@ describe.skipIf(!DATABASE)('the receiving side of the event block on Postgres', 
     await letTimePass(database);
     await receiver.workAll();
     expect(await steps(order)).toEqual([1]);
+  });
+
+  test('a timeout before entering the handler does not advance any clinic clock', async () => {
+    const serviceDb = { execute: nothing, transaction: () => new Promise<never>(() => {}) };
+    const receiver = receiverOn(database, { serviceDb, handlerMs: 100, logger });
+    await receiver.take([record()]);
+    expect(await receiver.workAll()).toBe(0);
+    expect((await receiver.health(randomUUID())).lastGoodRound).toBeNull();
+    expect(await rows('SELECT failure_code FROM svc.event_inbox')).toEqual([{ failure_code: 'too_slow' }]);
+  });
+
+  test('a cancelled statement inside the handler counts only for an idle clinic', async () => {
+    const tenant = randomUUID();
+    const blocked = on(orderMoved, async (_event, tx) => {
+      await tx.execute(sql`SELECT set_config('statement_timeout', '50ms', true)`);
+      await tx.execute(sql`SELECT pg_sleep(1)`);
+    });
+    const receiver = receiverOn(database, { handlers: [blocked], logger });
+    const held = randomUUID();
+    await receiver.take([record({ tenant: held, fields: { unexpected: 'field' } }), record({ tenant })]);
+    expect(await receiver.workAll()).toBe(1);
+    expect(await rows('SELECT failure_code FROM svc.event_inbox')).toEqual([{ failure_code: '57014' }]);
+    expect(await receiver.health(held)).toMatchObject({ holding: 1, oldestWaitingSeconds: null, lastGoodRound: null });
+    expect((await receiver.health(randomUUID())).lastGoodRound).not.toBeNull();
+    expect((await receiver.health(tenant)).lastGoodRound).toBeNull();
+    expect((await receiver.health()).lastGoodRound).toBeNull();
+  });
+
+  test('a timed out handler keeps its own clinic waiting but shows progress to an empty clinic', async () => {
+    const tenant = randomUUID();
+    const idle = randomUUID();
+    const stuck = on(orderMoved, async () => new Promise<void>(() => {}));
+    const receiver = receiverOn(database, { handlers: [stuck], batch: 1, handlerMs: 200, logger });
+    await receiver.take(Array.from({ length: 5 }, () => record({ tenant })));
+    expect((await receiver.health(idle)).lastGoodRound).toBeNull();
+    const work = receiver.workAll();
+    try {
+      await until(async () => (await rows('SELECT 1 FROM svc.event_inbox WHERE tries > 0')).length > 0, 2000);
+      const early = (await receiver.health(idle)).lastGoodRound;
+      expect(early).not.toBeNull();
+      expect((await receiver.health(tenant)).lastGoodRound).toBeNull();
+      expect((await receiver.health()).lastGoodRound).toBeNull();
+      expect(await work).toBe(0);
+      expect((await receiver.health(idle)).lastGoodRound!.getTime()).toBeGreaterThan(early!.getTime());
+      expect((await receiver.health(tenant)).oldestWaitingSeconds).not.toBeNull();
+      expect((await receiver.health()).lastGoodRound).toBeNull();
+    } finally {
+      await work;
+    }
   });
 
   test('a handler that hangs is cut off, and its message works at the next try', async () => {
