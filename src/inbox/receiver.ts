@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { sql, type SQL } from 'drizzle-orm';
 import { type AlarmOptions, errorName, WaitingAlarm } from '../outbox/alarm';
+import { UUID } from '../outbox/fields';
 import { inTime, TooSlowError } from '../outbox/in-time';
 import type { EventDefinition } from '../outbox/define-event';
 import { rowsOf, type SqlExecutor } from '../outbox/outbox';
@@ -411,13 +412,22 @@ export class EventReceiver {
     return rows.length === 1;
   }
 
-  async health(): Promise<InboxHealth> {
+  /** Scope the backlog only. The worker clock is shared, and unattributable records count everywhere. */
+  async health(tenantId?: string): Promise<InboxHealth> {
+    const tenant = tenantId?.toLowerCase();
+    if (tenant !== undefined && !UUID.test(tenant)) throw new Error('invalid inbox tenant');
+    // store() keeps arbitrary bytes as base64. A UUID is exactly 36 bytes. Escape binary data
+    // instead of decoding as UTF-8 so even a malformed header can be counted safely.
+    const scope = tenant === undefined ? sql`` : sql`
+      AND coalesce(CASE WHEN raw::jsonb #>> '{headers,tenant_id}' ~ '^[A-Za-z0-9+/]{48}$'
+        THEN substring(encode(decode(raw::jsonb #>> '{headers,tenant_id}', 'base64'), 'escape')
+                       FROM ${UUID.source}) END, ${tenant}) = ${tenant}`;
     const [row] = rowsOf<{ oldest: string | number | null; holding: string | number; aside: string | number }>(
       await this.options.receiverDb.execute(sql`
         SELECT (SELECT extract(epoch FROM clock_timestamp() - min(received_at)) FROM ${this.inbox}
-                 WHERE consumer = ${this.consumer}) AS oldest,
+                 WHERE consumer = ${this.consumer} ${scope}) AS oldest,
                count(*) FILTER (WHERE holds) AS holding, count(*) FILTER (WHERE NOT holds) AS aside
-        FROM ${this.refused} WHERE consumer = ${this.consumer} AND decision IS NULL`),
+        FROM ${this.refused} WHERE consumer = ${this.consumer} AND decision IS NULL ${scope}`),
     );
     return {
       oldestWaitingSeconds: row?.oldest == null ? null : Number(row.oldest),

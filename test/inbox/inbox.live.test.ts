@@ -333,6 +333,17 @@ describe.skipIf(!DATABASE)('the receiving side of the event block on Postgres', 
     expect(logged).toHaveLength(1);
   });
 
+  test('a missing or malformed tenant blocks every clinic, even for non-UTF8 bytes', async () => {
+    const receiver = receiverOn(database, { logger });
+    await receiver.take([undefined, 'bad', new Uint8Array(36).fill(255)].map(tenant_id =>
+      record({ headers: { tenant_id } }),
+    ));
+    expect((await receiver.health(randomUUID())).oldestWaitingSeconds).not.toBeNull();
+    await receiver.workAll();
+    expect((await receiver.health(randomUUID())).holding).toBe(3);
+    await expect(receiver.health('')).rejects.toThrow('invalid inbox tenant');
+  });
+
   test('a refusal counts; at the limit the message is kept, rings, holds its key and no other', async () => {
     const [order, other] = [randomUUID(), randomUUID()];
     let known = false;
@@ -347,7 +358,11 @@ describe.skipIf(!DATABASE)('the receiving side of the event block on Postgres', 
       { refuses: ['order_unknown'] },
     );
     const receiver = receiverOn(database, { handlers: [handler], refusals: 3, logger });
-    await receiver.take([record({ order, step: 1 }), record({ order, step: 2 }), record({ order: other })]);
+    const tenant = randomUUID();
+    const unaffected = randomUUID();
+    await receiver.take([record({ order, tenant, step: 1 }), record({ order, tenant, step: 2 }), record({ order: other })]);
+    expect((await receiver.health(tenant)).oldestWaitingSeconds).not.toBeNull();
+    expect((await receiver.health(unaffected)).oldestWaitingSeconds).toBeNull();
     for (let round = 0; round < 5; round += 1) {
       await receiver.workAll();
       await letTimePass(database);
@@ -359,6 +374,8 @@ describe.skipIf(!DATABASE)('the receiving side of the event block on Postgres', 
     expect(logged).toEqual([expect.stringContaining(String(kept!.id))]);
     expect(await receiver.health()).toMatchObject({ holding: 1, setAside: 0 });
 
+    expect(await receiver.health(tenant.toUpperCase())).toMatchObject({ holding: 1 });
+    expect(await receiver.health(unaffected)).toMatchObject({ holding: 0, oldestWaitingSeconds: null });
     known = true;
     await expect(receiver.retry(String(kept!.id), 'no name!')).rejects.toThrow('say who');
     expect(await receiver.retry(String(kept!.id), 'ops@curaos')).toBe(true);

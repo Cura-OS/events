@@ -12,7 +12,7 @@ export interface ReceiverHealth extends InboxHealth {
 export interface EventReceiverRuntime {
   /** Undefined when receiving is switched off. Kafka keeps the messages then, as long as it keeps any. */
   readonly receiver: EventReceiver | undefined;
-  health(): Promise<ReceiverHealth | undefined>;
+  health(tenantId?: string): Promise<ReceiverHealth | undefined>;
   close(): Promise<void>;
 }
 
@@ -58,7 +58,7 @@ export async function startEventReceiver(input: {
   intake.start();
   return {
     receiver,
-    health: async () => ({ ...(await receiver.health()), lastAnswer: intake.lastAnswer }),
+    health: async (tenantId) => ({ ...(await receiver.health(tenantId)), lastAnswer: intake.lastAnswer }),
     close: async () => {
       await intake.stop();
       await receiver.stop();
