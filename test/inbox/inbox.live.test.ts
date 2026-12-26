@@ -503,9 +503,11 @@ describe.skipIf(!DATABASE)('the receiving side of the event block on Postgres', 
       await tx.execute(sql`SELECT pg_sleep(1)`);
     });
     const receiver = receiverOn(database, { handlers: [blocked], logger });
-    await receiver.take([record({ tenant })]);
-    expect(await receiver.workAll()).toBe(0);
+    const held = randomUUID();
+    await receiver.take([record({ tenant: held, fields: { unexpected: 'field' } }), record({ tenant })]);
+    expect(await receiver.workAll()).toBe(1);
     expect(await rows('SELECT failure_code FROM svc.event_inbox')).toEqual([{ failure_code: '57014' }]);
+    expect(await receiver.health(held)).toMatchObject({ holding: 1, oldestWaitingSeconds: null, lastGoodRound: null });
     expect((await receiver.health(randomUUID())).lastGoodRound).not.toBeNull();
     expect((await receiver.health(tenant)).lastGoodRound).toBeNull();
     expect((await receiver.health()).lastGoodRound).toBeNull();
