@@ -1,5 +1,5 @@
 import { metrics, type ObservableCallback, type ObservableGauge } from '@opentelemetry/api';
-import type { OutboxLogger } from './sender';
+import type { OutboxLogger } from './logger';
 
 export interface AlarmOptions {
   /** From this age of the oldest waiting message on, an error is logged at each look. */
