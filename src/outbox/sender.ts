@@ -5,11 +5,10 @@ import type { EventCatalog } from './define-event';
 import { inTime } from './in-time';
 import { failureOf, type MessageSender } from './kafka';
 import { rowsOf, type SqlExecutor } from './outbox';
+import type { OutboxLogger } from './logger';
 import { schemaName, SENDER_COLUMNS } from './schema';
 
-export interface OutboxLogger {
-  error(message: string): void;
-}
+export type { OutboxLogger } from './logger';
 
 export interface OutboxSenderOptions extends AlarmOptions {
   readonly batch?: number;
