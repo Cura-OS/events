@@ -299,7 +299,7 @@ describe.skipIf(!DATABASE || !BROKERS)('the event block on Postgres and Kafka', 
     const before = Date.now();
     await own.stop();
     expect(Date.now() - before).toBeLessThan(10_000);
-  });
+  }, 30_000);
 
   test('a broker nobody answers at and a topic that does not exist: both wait, nothing is set aside', async () => {
     await add(randomUUID(), 1);
